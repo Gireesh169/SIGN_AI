@@ -91,8 +91,30 @@ def normalize_sequence_features(seq_arr):
     return X_norm if is_3d else X_norm[0]
 
 
-# Multilingual Translation Configuration
+# Multilingual & Document Translation Configuration
 DEFAULT_LANGUAGE = 'en'
-SUPPORTED_LANGUAGES = ['en', 'te', 'hi', 'ta', 'kn', 'ml', 'bn', 'mr']
+FONTS_DIR = os.path.join(BASE_DIR, 'assets', 'fonts')
+TRANSLATED_DOCS_DIR = os.path.abspath(
+    os.environ.get('TRANSLATED_DOCS_DIR') or os.path.join(DATA_DIR, 'translated_documents')
+)
+
+LANGUAGE_CATALOG = {
+    'en': {'code': 'en', 'name': 'English', 'native': 'English', 'bcp47': 'en-US', 'document_supported': True, 'ocr_code': 'eng', 'font_file': 'NotoSans-Regular.ttf'},
+    'hi': {'code': 'hi', 'name': 'Hindi', 'native': 'हिन्दी', 'bcp47': 'hi-IN', 'document_supported': True, 'ocr_code': 'hin', 'font_file': 'NotoSansDevanagari-Regular.ttf'},
+    'te': {'code': 'te', 'name': 'Telugu', 'native': 'తెలుగు', 'bcp47': 'te-IN', 'document_supported': True, 'ocr_code': 'tel', 'font_file': 'NotoSansTelugu-Regular.ttf'},
+    'ta': {'code': 'ta', 'name': 'Tamil', 'native': 'தமிழ்', 'bcp47': 'ta-IN', 'document_supported': True, 'ocr_code': 'tam', 'font_file': 'NotoSansTamil-Regular.ttf'},
+    'kn': {'code': 'kn', 'name': 'Kannada', 'native': 'ಕನ್ನಡ', 'bcp47': 'kn-IN', 'document_supported': True, 'ocr_code': 'kan', 'font_file': 'NotoSansKannada-Regular.ttf'},
+    'ml': {'code': 'ml', 'name': 'Malayalam', 'native': 'മലയാളം', 'bcp47': 'ml-IN', 'document_supported': True, 'ocr_code': 'mal', 'font_file': 'NotoSansMalayalam-Regular.ttf'},
+    'bn': {'code': 'bn', 'name': 'Bengali', 'native': 'বাংলা', 'bcp47': 'bn-IN', 'document_supported': True, 'ocr_code': 'ben', 'font_file': 'NotoSansBengali-Regular.ttf'},
+    'mr': {'code': 'mr', 'name': 'Marathi', 'native': 'मराठी', 'bcp47': 'mr-IN', 'document_supported': True, 'ocr_code': 'mar', 'font_file': 'NotoSansDevanagari-Regular.ttf'},
+    'sat': {'code': 'sat', 'name': 'Santhali', 'native': 'ᱥᱟᱱᱛᱟᱲᱤ', 'bcp47': 'sat-IN', 'document_supported': True, 'ocr_code': 'eng', 'font_file': 'NotoSansOlChiki-Regular.ttf'},
+    'hoc': {'code': 'hoc', 'name': 'Ho', 'native': 'ᱦᱚ', 'bcp47': 'hoc-IN', 'document_supported': False, 'ocr_code': 'eng', 'font_file': 'NotoSans-Regular.ttf'},
+    'unr': {'code': 'unr', 'name': 'Mundari', 'native': 'ᱢᱩᱱᱰᱟᱨᱤ', 'bcp47': 'unr-IN', 'document_supported': False, 'ocr_code': 'eng', 'font_file': 'NotoSans-Regular.ttf'},
+}
+
+SUPPORTED_LANGUAGES = list(LANGUAGE_CATALOG.keys())
+DOCUMENT_SUPPORTED_LANGUAGES = [
+    code for code, meta in LANGUAGE_CATALOG.items() if meta.get('document_supported')
+]
 
 

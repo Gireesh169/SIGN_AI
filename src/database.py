@@ -24,7 +24,9 @@ class ClassroomDatabase:
         self._init_tables()
 
     def _get_connection(self):
-        return sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn.execute("PRAGMA busy_timeout = 10000")
+        return conn
 
     def _init_tables(self):
         conn = self._get_connection()
@@ -321,6 +323,48 @@ class ClassroomDatabase:
             )
         ''')
 
+        # 22. Document Translations Table (SIGNBRIDGE Full Document Translation)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS document_translations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_id INTEGER NOT NULL,
+                room_code TEXT NOT NULL,
+                source_language TEXT NOT NULL DEFAULT 'auto',
+                target_language TEXT NOT NULL,
+                translated_file_name TEXT,
+                translated_file_path TEXT,
+                file_type TEXT,
+                status TEXT NOT NULL DEFAULT 'queued',
+                progress INTEGER NOT NULL DEFAULT 0,
+                total_chunks INTEGER NOT NULL DEFAULT 0,
+                completed_chunks INTEGER NOT NULL DEFAULT 0,
+                limitations_json TEXT,
+                error_message TEXT,
+                provider_used TEXT,
+                source_checksum TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE(content_id, target_language),
+                FOREIGN KEY (content_id) REFERENCES classroom_content (id),
+                FOREIGN KEY (room_code) REFERENCES rooms (room_code)
+            )
+        ''')
+
+        # 23. Persistent Chunk Translation Cache (avoids repeated API costs & enables safe resume)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS translation_chunk_cache (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_hash TEXT NOT NULL,
+                source_language TEXT NOT NULL,
+                target_language TEXT NOT NULL,
+                translated_text TEXT NOT NULL,
+                provider_used TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE(source_hash, source_language, target_language)
+            )
+        ''')
+
         # Vernacular Smart Classroom Schema Migrations (Safe column additions)
         migrations = [
             ("rooms", "source_language", "TEXT DEFAULT 'hi'"),
@@ -343,7 +387,9 @@ class ClassroomDatabase:
             ("student_sign_logs", "target_language", "TEXT DEFAULT 'en'"),
             ("student_sign_logs", "translated_text", "TEXT"),
             ("student_activity_logs", "target_language", "TEXT DEFAULT 'en'"),
-            ("student_activity_logs", "translated_text", "TEXT")
+            ("student_activity_logs", "translated_text", "TEXT"),
+            ("classroom_content", "source_language", "TEXT DEFAULT 'auto'"),
+            ("classroom_content", "source_checksum", "TEXT"),
         ]
         for tbl, col, col_def in migrations:
             try:
@@ -415,7 +461,7 @@ class ClassroomDatabase:
             }
         return None
 
-    def join_room(self, room_code, student_name, preferred_language='en'):
+    def join_room(self, room_code, student_name, preferred_language=None, preserve_existing_language=False):
         room = self.get_room(room_code)
         if not room:
             return False, "Room Code not found"
@@ -423,14 +469,51 @@ class ClassroomDatabase:
         joined_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         conn = self._get_connection()
         cursor = conn.cursor()
-        cursor.execute('''
-            INSERT INTO room_members (room_code, student_name, status, joined_at, preferred_language)
-            VALUES (?, ?, 'online', ?, ?)
-        ''', (room_code, student_name, joined_at, preferred_language))
+        cursor.execute(
+            "SELECT id, preferred_language FROM room_members WHERE room_code = ? AND LOWER(TRIM(student_name)) = LOWER(TRIM(?)) ORDER BY id DESC LIMIT 1",
+            (room_code, student_name)
+        )
+        existing = cursor.fetchone()
+        if existing:
+            next_lang = existing[1] or 'en'
+            if not preserve_existing_language and preferred_language:
+                next_lang = preferred_language
+            cursor.execute(
+                "UPDATE room_members SET status = 'online', preferred_language = ? WHERE id = ?",
+                (next_lang, existing[0])
+            )
+        else:
+            lang_val = preferred_language or 'en'
+            cursor.execute('''
+                INSERT INTO room_members (room_code, student_name, status, joined_at, preferred_language)
+                VALUES (?, ?, 'online', ?, ?)
+            ''', (room_code, student_name, joined_at, lang_val))
         conn.commit()
         conn.close()
 
         return True, "Joined successfully"
+
+    def get_room_member(self, room_code, student_name):
+        if not room_code or not student_name:
+            return None
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, room_code, student_name, status, joined_at, preferred_language FROM room_members WHERE room_code = ? AND LOWER(TRIM(student_name)) = LOWER(TRIM(?)) ORDER BY id DESC LIMIT 1",
+            (room_code, student_name)
+        )
+        r = cursor.fetchone()
+        conn.close()
+        if not r:
+            return None
+        return {
+            'id': r[0],
+            'room_code': r[1],
+            'student_name': r[2],
+            'status': r[3],
+            'joined_at': r[4],
+            'preferred_language': r[5] or 'en'
+        }
 
     def update_member_language(self, room_code, student_name, preferred_language):
         conn = self._get_connection()
@@ -438,7 +521,7 @@ class ClassroomDatabase:
         cursor.execute('''
             UPDATE room_members
             SET preferred_language = ?
-            WHERE room_code = ? AND student_name = ?
+            WHERE room_code = ? AND LOWER(TRIM(student_name)) = LOWER(TRIM(?))
         ''', (preferred_language, room_code, student_name))
         conn.commit()
         conn.close()
@@ -1261,16 +1344,16 @@ class ClassroomDatabase:
         return results
 
     # =========================================================================
-    # 6. CLASSROOM CONTENT MATERIALS
+    # 6. CLASSROOM CONTENT MATERIALS & DOCUMENT TRANSLATIONS
     # =========================================================================
-    def add_classroom_content(self, room_code, teacher_name, subject, module_name, lesson_title, file_name, file_path, file_type, file_size=0):
+    def add_classroom_content(self, room_code, teacher_name, subject, module_name, lesson_title, file_name, file_path, file_type, file_size=0, source_language='auto', source_checksum=''):
         uploaded_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         conn = self._get_connection()
         cursor = conn.cursor()
         cursor.execute('''
-            INSERT INTO classroom_content (room_code, teacher_name, subject, module_name, lesson_title, file_name, file_path, file_type, file_size, uploaded_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (room_code, teacher_name, subject, module_name, lesson_title, file_name, file_path, file_type, file_size, uploaded_at))
+            INSERT INTO classroom_content (room_code, teacher_name, subject, module_name, lesson_title, file_name, file_path, file_type, file_size, uploaded_at, source_language, source_checksum)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (room_code, teacher_name, subject, module_name, lesson_title, file_name, file_path, file_type, file_size, uploaded_at, source_language or 'auto', source_checksum or ''))
         c_id = cursor.lastrowid
         conn.commit()
         conn.close()
@@ -1285,17 +1368,20 @@ class ClassroomDatabase:
             'file_path': file_path,
             'file_type': file_type,
             'file_size': file_size,
-            'uploaded_at': uploaded_at
+            'uploaded_at': uploaded_at,
+            'source_language': source_language or 'auto',
+            'source_checksum': source_checksum or ''
         }
 
     def get_classroom_content(self, room_code):
         conn = self._get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT id, subject, module_name, lesson_title, file_name, file_path, file_type, file_size, uploaded_at FROM classroom_content WHERE room_code = ? ORDER BY subject, module_name, id DESC", (room_code,))
+        cursor.execute("SELECT id, subject, module_name, lesson_title, file_name, file_path, file_type, file_size, uploaded_at, teacher_name, source_language, source_checksum FROM classroom_content WHERE room_code = ? ORDER BY subject, module_name, id DESC", (room_code,))
         rows = cursor.fetchall()
         conn.close()
         return [{
             'id': r[0],
+            'room_code': room_code,
             'subject': r[1],
             'module_name': r[2],
             'lesson_title': r[3],
@@ -1303,8 +1389,334 @@ class ClassroomDatabase:
             'file_path': r[5],
             'file_type': r[6],
             'file_size': r[7],
-            'uploaded_at': r[8]
+            'uploaded_at': r[8],
+            'teacher_name': r[9],
+            'source_language': r[10] or 'auto',
+            'source_checksum': r[11] or ''
         } for r in rows]
+
+    def get_content_by_id(self, content_id):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, room_code, teacher_name, subject, module_name, lesson_title, file_name, file_path, file_type, file_size, uploaded_at, source_language, source_checksum FROM classroom_content WHERE id = ?", (int(content_id),))
+        r = cursor.fetchone()
+        conn.close()
+        if not r:
+            return None
+        return {
+            'id': r[0],
+            'room_code': r[1],
+            'teacher_name': r[2],
+            'subject': r[3],
+            'module_name': r[4],
+            'lesson_title': r[5],
+            'file_name': r[6],
+            'file_path': r[7],
+            'file_type': r[8],
+            'file_size': r[9],
+            'uploaded_at': r[10],
+            'source_language': r[11] or 'auto',
+            'source_checksum': r[12] or ''
+        }
+
+    def update_content_source_language(self, content_id, source_language, source_checksum=None):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        if source_checksum is not None:
+            cursor.execute(
+                "UPDATE classroom_content SET source_language = ?, source_checksum = ? WHERE id = ?",
+                (source_language, source_checksum, int(content_id))
+            )
+        else:
+            cursor.execute(
+                "UPDATE classroom_content SET source_language = ? WHERE id = ?",
+                (source_language, int(content_id))
+            )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def _row_to_translation(r):
+        import json as _json
+        limitations = []
+        if r[12]:
+            try:
+                limitations = _json.loads(r[12])
+            except Exception:
+                limitations = [str(r[12])]
+        return {
+            'id': r[0],
+            'content_id': r[1],
+            'room_code': r[2],
+            'source_language': r[3],
+            'target_language': r[4],
+            'translated_file_name': r[5],
+            'translated_file_path': r[6],
+            'file_type': r[7],
+            'status': r[8],
+            'progress': int(r[9] or 0),
+            'total_chunks': int(r[10] or 0),
+            'completed_chunks': int(r[11] or 0),
+            'limitations': limitations,
+            'error_message': r[13],
+            'provider_used': r[14],
+            'source_checksum': r[15],
+            'created_at': r[16],
+            'updated_at': r[17],
+            'completed_at': r[18],
+        }
+
+    _TRANSLATION_SELECT = """
+        SELECT id, content_id, room_code, source_language, target_language,
+               translated_file_name, translated_file_path, file_type, status,
+               progress, total_chunks, completed_chunks, limitations_json,
+               error_message, provider_used, source_checksum, created_at,
+               updated_at, completed_at
+        FROM document_translations
+    """
+
+    def create_or_get_translation_job(self, content_id, room_code, target_language, source_language='auto', source_checksum=''):
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE")
+            cursor.execute(
+                self._TRANSLATION_SELECT + " WHERE content_id = ? AND target_language = ?",
+                (int(content_id), target_language)
+            )
+            existing = cursor.fetchone()
+            if existing:
+                conn.commit()
+                conn.close()
+                return self._row_to_translation(existing), False
+
+            cursor.execute('''
+                INSERT INTO document_translations (
+                    content_id, room_code, source_language, target_language,
+                    status, progress, total_chunks, completed_chunks,
+                    source_checksum, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'queued', 0, 0, 0, ?, ?, ?)
+            ''', (int(content_id), room_code, source_language or 'auto', target_language, source_checksum or '', now, now))
+            job_id = cursor.lastrowid
+            cursor.execute(self._TRANSLATION_SELECT + " WHERE id = ?", (job_id,))
+            created = cursor.fetchone()
+            conn.commit()
+            conn.close()
+            return self._row_to_translation(created), True
+        except Exception:
+            conn.close()
+            raise
+
+    def get_translation_by_id(self, translation_id):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(self._TRANSLATION_SELECT + " WHERE id = ?", (int(translation_id),))
+        r = cursor.fetchone()
+        conn.close()
+        return self._row_to_translation(r) if r else None
+
+    def get_translation(self, content_id, target_language):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            self._TRANSLATION_SELECT + " WHERE content_id = ? AND target_language = ?",
+            (int(content_id), target_language)
+        )
+        r = cursor.fetchone()
+        conn.close()
+        return self._row_to_translation(r) if r else None
+
+    def get_translations_for_content(self, content_id):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            self._TRANSLATION_SELECT + " WHERE content_id = ? ORDER BY id ASC",
+            (int(content_id),)
+        )
+        rows = cursor.fetchall()
+        conn.close()
+        return [self._row_to_translation(r) for r in rows]
+
+    def get_translations_for_room(self, room_code):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            self._TRANSLATION_SELECT + " WHERE room_code = ? ORDER BY content_id DESC, id ASC",
+            (room_code,)
+        )
+        rows = cursor.fetchall()
+        conn.close()
+        return [self._row_to_translation(r) for r in rows]
+
+    def find_reusable_translation(self, source_checksum, target_language, exclude_content_id=None):
+        if not source_checksum:
+            return None
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        if exclude_content_id is not None:
+            cursor.execute(
+                self._TRANSLATION_SELECT + " WHERE source_checksum = ? AND target_language = ? AND status = 'completed' AND content_id != ? ORDER BY id DESC LIMIT 1",
+                (source_checksum, target_language, int(exclude_content_id))
+            )
+        else:
+            cursor.execute(
+                self._TRANSLATION_SELECT + " WHERE source_checksum = ? AND target_language = ? AND status = 'completed' ORDER BY id DESC LIMIT 1",
+                (source_checksum, target_language)
+            )
+        r = cursor.fetchone()
+        conn.close()
+        return self._row_to_translation(r) if r else None
+
+    def update_translation_progress(self, translation_id, status, progress, total_chunks=None, completed_chunks=None, provider_used=None, source_language=None):
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        fields = ["status = ?", "progress = ?", "updated_at = ?"]
+        params = [status, max(0, min(100, int(progress))), now]
+        if total_chunks is not None:
+            fields.append("total_chunks = ?")
+            params.append(int(total_chunks))
+        if completed_chunks is not None:
+            fields.append("completed_chunks = ?")
+            params.append(int(completed_chunks))
+        if provider_used is not None:
+            fields.append("provider_used = ?")
+            params.append(provider_used)
+        if source_language is not None:
+            fields.append("source_language = ?")
+            params.append(source_language)
+        params.append(int(translation_id))
+
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(f"UPDATE document_translations SET {', '.join(fields)} WHERE id = ?", params)
+        conn.commit()
+        conn.close()
+
+    def mark_translation_completed(self, translation_id, translated_file_name, translated_file_path, file_type, provider_used, source_language, total_chunks, completed_chunks, limitations=None, source_checksum=None):
+        import json as _json
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        lim_json = _json.dumps(limitations or [])
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE document_translations
+            SET translated_file_name = ?,
+                translated_file_path = ?,
+                file_type = ?,
+                status = 'completed',
+                progress = 100,
+                total_chunks = ?,
+                completed_chunks = ?,
+                limitations_json = ?,
+                error_message = NULL,
+                provider_used = ?,
+                source_language = ?,
+                source_checksum = COALESCE(?, source_checksum),
+                updated_at = ?,
+                completed_at = ?
+            WHERE id = ?
+        ''', (
+            translated_file_name,
+            translated_file_path,
+            file_type,
+            int(total_chunks),
+            int(completed_chunks),
+            lim_json,
+            provider_used,
+            source_language,
+            source_checksum,
+            now,
+            now,
+            int(translation_id)
+        ))
+        conn.commit()
+        conn.close()
+        return self.get_translation_by_id(translation_id)
+
+    def mark_translation_failed(self, translation_id, error_message, provider_used=None, progress=None):
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        if progress is not None:
+            cursor.execute('''
+                UPDATE document_translations
+                SET status = 'failed', error_message = ?, provider_used = COALESCE(?, provider_used), progress = ?, updated_at = ?
+                WHERE id = ?
+            ''', (str(error_message)[:1000], provider_used, int(progress), now, int(translation_id)))
+        else:
+            cursor.execute('''
+                UPDATE document_translations
+                SET status = 'failed', error_message = ?, provider_used = COALESCE(?, provider_used), updated_at = ?
+                WHERE id = ?
+            ''', (str(error_message)[:1000], provider_used, now, int(translation_id)))
+        conn.commit()
+        conn.close()
+        return self.get_translation_by_id(translation_id)
+
+    def reset_translation_for_retry(self, translation_id):
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE document_translations
+            SET status = 'queued',
+                progress = 0,
+                error_message = NULL,
+                updated_at = ?,
+                completed_at = NULL
+            WHERE id = ?
+        ''', (now, int(translation_id)))
+        conn.commit()
+        conn.close()
+        return self.get_translation_by_id(translation_id)
+
+    def get_incomplete_translations(self):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            self._TRANSLATION_SELECT + " WHERE status IN ('queued', 'processing') ORDER BY id ASC"
+        )
+        rows = cursor.fetchall()
+        conn.close()
+        return [self._row_to_translation(r) for r in rows]
+
+    def recover_interrupted_translations(self):
+        """Re-queues jobs left in 'processing' state after an unexpected application restart."""
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE document_translations SET status = 'queued', updated_at = ? WHERE status = 'processing'",
+            (now,)
+        )
+        conn.commit()
+        conn.close()
+        return self.get_incomplete_translations()
+
+    def get_cached_chunk(self, source_hash, source_language, target_language):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT translated_text, provider_used FROM translation_chunk_cache WHERE source_hash = ? AND source_language = ? AND target_language = ? LIMIT 1",
+            (source_hash, source_language, target_language)
+        )
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return {'translated_text': row[0], 'provider_used': row[1]}
+        return None
+
+    def save_cached_chunk(self, source_hash, source_language, target_language, translated_text, provider_used=''):
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT OR REPLACE INTO translation_chunk_cache (
+                source_hash, source_language, target_language, translated_text, provider_used, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+        ''', (source_hash, source_language, target_language, translated_text, provider_used, now))
+        conn.commit()
+        conn.close()
 
     # =========================================================================
     # 7. CLASSROOM ANALYTICS & STUDENT PERFORMANCE

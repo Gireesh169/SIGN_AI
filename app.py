@@ -1,4 +1,12 @@
 import os
+if os.environ.get('DISABLE_EVENTLET_PATCH', '0') != '1':
+    try:
+        os.environ.setdefault('EVENTLET_NO_GREENDNS', 'yes')
+        import eventlet
+        eventlet.monkey_patch()
+    except Exception:
+        pass
+
 import re
 import sys
 import json
@@ -8,7 +16,7 @@ import logging
 import numpy as np
 import cv2
 import mediapipe as mp
-from flask import Flask, render_template, request, jsonify, Response, redirect, url_for
+from flask import Flask, render_template, request, jsonify, Response, redirect, url_for, send_file
 from flask_socketio import SocketIO, emit, join_room as socket_join_room, leave_room as socket_leave_room
 from werkzeug.utils import secure_filename
 
@@ -33,7 +41,25 @@ from src.realtime_engine import RealTimeInferenceEngine
 from src.video_inference import run_video_file_inference
 from src.database import ClassroomDatabase
 from src.conversation_memory import ConversationMemoryStore
-from src.translation_engine import translate, get_supported_languages, SUPPORTED_LANGUAGES
+from src.translation_engine import (
+    translate,
+    get_supported_languages,
+    get_document_supported_languages,
+    is_document_translation_supported,
+    is_supported_language,
+    normalize_lang,
+    SUPPORTED_LANGUAGES,
+)
+from src.document_translation_service import (
+    ALLOWED_DOCUMENT_EXTENSIONS,
+    DocumentTranslationService,
+    compute_file_sha256,
+    extract_preview_text,
+    get_translated_docs_dir,
+    resolve_translated_file_path,
+    serialize_translation_for_api,
+    validate_uploaded_file_content,
+)
 from src.offline_sync import get_sync_manager
 from src.curriculum_assistant import generate_bilingual_lesson, list_curriculum_options
 from src.worksheet_generator import generate_bilingual_worksheet, get_worksheet_by_id
@@ -49,12 +75,15 @@ app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'development-only-secret-change-in-production')
 
 # Upload folder — auto-created; limited to 16 MB per request
-app.config['UPLOAD_FOLDER'] = os.path.join(BASE_DIR, 'static', 'uploads')
+app.config['UPLOAD_FOLDER'] = os.path.abspath(
+    os.environ.get('UPLOAD_FOLDER') or os.path.join(BASE_DIR, 'static', 'uploads')
+)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
 
-# Ensure uploads directory exists at startup
+# Ensure uploads and translated documents directories exist at startup
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+get_translated_docs_dir()
 logger.info('Upload directory ready: %s', app.config['UPLOAD_FOLDER'])
 
 # ---------------------------------------------------------------------------
@@ -68,7 +97,17 @@ socketio = SocketIO(app, cors_allowed_origins=cors_origins, async_mode='eventlet
 # ---------------------------------------------------------------------------
 db = ClassroomDatabase()
 conversation_store = ConversationMemoryStore()
+doc_translation_service = DocumentTranslationService(db, app.config['UPLOAD_FOLDER'], socketio=socketio)
 logger.info('Database initialized successfully')
+
+
+def get_doc_translation_service() -> DocumentTranslationService:
+    """Keeps DocumentTranslationService synchronized if tests swap app.db or UPLOAD_FOLDER."""
+    doc_translation_service.db = db
+    doc_translation_service.translator.db = db
+    doc_translation_service.upload_folder = os.path.abspath(app.config['UPLOAD_FOLDER'])
+    doc_translation_service.socketio = socketio
+    return doc_translation_service
 
 # ---------------------------------------------------------------------------
 # Cache-control headers for all responses
@@ -161,6 +200,9 @@ def join_room_page():
 def join_room_endpoint():
     student_name = request.form.get('student_name', '').strip()
     room_code = request.form.get('room_code', '').strip().upper()
+    pref_lang = normalize_lang(request.form.get('student_preferred_language', 'en'), default='en')
+    if not is_supported_language(pref_lang):
+        pref_lang = 'en'
     # Do NOT log password
     password = request.form.get('password', '')
 
@@ -171,8 +213,8 @@ def join_room_endpoint():
     if room['password'] and room['password'] != password:
         return redirect(url_for('join_room_page', error="Incorrect Room Password."))
 
-    db.join_room(room_code, student_name)
-    logger.info('Student joined room: %s (room: %s)', student_name, room_code)
+    db.join_room(room_code, student_name, preferred_language=pref_lang)
+    logger.info('Student joined room: %s (room: %s, lang: %s)', student_name, room_code, pref_lang)
     return redirect(url_for('student_dashboard_page', room_code=room_code, student_name=student_name))
 
 @app.route('/teacher/<room_code>')
@@ -191,9 +233,18 @@ def student_dashboard_page(room_code):
     room = db.get_room(room_code)
     if not room:
         return redirect(url_for('join_room_page', error="Room not found. Please check the Room Code."))
+    member = db.get_room_member(room_code, student_name)
+    preferred_language = member['preferred_language'] if member else 'hi'
     latest_question = db.get_latest_question(room_code)
     activity_logs = db.get_student_activity_logs(room_code, student_name)
-    return render_template('student_dashboard.html', room=room, student_name=student_name, latest_question=latest_question, activity_logs=activity_logs)
+    return render_template(
+        'student_dashboard.html',
+        room=room,
+        student_name=student_name,
+        preferred_language=preferred_language,
+        latest_question=latest_question,
+        activity_logs=activity_logs,
+    )
 
 @app.route('/history')
 def history_page():
@@ -233,12 +284,40 @@ def student_activity_endpoint(room_code, student_name):
 # =========================================================================
 # VERNACULAR SMART CLASSROOM REST APIS & OFFLINE SYNC
 # =========================================================================
+@app.route('/api/student/language', methods=['POST'])
+def update_student_language_endpoint():
+    """Persists a student's preferred language immediately via REST (alongside Socket.IO)."""
+    data = request.get_json(silent=True) or {}
+    room_code = str(data.get('room_code', '')).strip().upper()
+    student_name = str(data.get('student_name', '')).strip()
+    raw_lang = data.get('target_language') or data.get('preferred_language') or 'en'
+    target_lang = normalize_lang(raw_lang, default='en')
+    if not is_supported_language(target_lang):
+        return jsonify({'error': f'Unsupported language: {raw_lang}', 'status': 'failed'}), 400
+    if not room_code or not student_name:
+        return jsonify({'error': 'Missing room_code or student_name', 'status': 'failed'}), 400
+    room = db.get_room(room_code)
+    if not room:
+        return jsonify({'error': 'Classroom not found', 'status': 'failed'}), 404
+
+    db.join_room(room_code, student_name, preferred_language=target_lang, preserve_existing_language=False)
+    socketio.emit('student_status_broadcast', {
+        'student_name': student_name,
+        'room_code': room_code,
+        'status': 'online',
+        'preferred_language': target_lang,
+    }, to=room_code)
+    return jsonify({'status': 'success', 'room_code': room_code, 'student_name': student_name, 'preferred_language': target_lang})
+
+
 @app.route('/api/languages', methods=['GET'])
 def get_languages_endpoint():
-    """Returns dictionary of supported languages and metadata."""
+    """Returns dictionary of supported languages and document translation capabilities."""
     return jsonify({
         'status': 'success',
         'languages': get_supported_languages(),
+        'document_languages': get_document_supported_languages(),
+        'provider': get_doc_translation_service().translator.get_provider_summary(),
         'default_language': 'sat'
     })
 
@@ -384,19 +463,21 @@ def handle_join_room_event(data):
             }
         logger.info('Socket.IO: %s "%s" joined room %s (lang: %s)', role, user_name, room_code, pref_lang)
         if role == 'student' and user_name:
-            db.join_room(room_code, user_name, pref_lang)
+            db.join_room(room_code, user_name, pref_lang, preserve_existing_language=True)
+            member = db.get_room_member(room_code, user_name)
+            actual_lang = member['preferred_language'] if member else pref_lang
             db.update_member_status(room_code, user_name, 'online')
             emit('student_joined_event', {
                 'student_name': user_name,
                 'room_code': room_code,
-                'preferred_language': pref_lang,
+                'preferred_language': actual_lang,
                 'status': 'online'
             }, to=room_code)
             emit('student_status_broadcast', {
                 'student_name': user_name,
                 'room_code': room_code,
                 'status': 'online',
-                'preferred_language': pref_lang
+                'preferred_language': actual_lang
             }, to=room_code)
 
 @socketio.on('teacher_speech_event')
@@ -500,11 +581,22 @@ def handle_student_answer_event(data):
 
 @socketio.on('set_language_event')
 def handle_set_language_event(data):
-    room_code = data.get('room_code')
-    student_name = data.get('student_name')
-    target_lang = data.get('target_language', 'en')
+    room_code = str(data.get('room_code', '')).strip().upper()
+    student_name = str(data.get('student_name', '')).strip()
+    raw_lang = data.get('target_language', 'en')
+    target_lang = normalize_lang(raw_lang, default='en')
+    if not is_supported_language(target_lang):
+        target_lang = 'en'
     if room_code and student_name:
         db.update_member_language(room_code, student_name, target_lang)
+        if request.sid in active_socket_sessions:
+            active_socket_sessions[request.sid]['preferred_language'] = target_lang
+        emit('student_status_broadcast', {
+            'student_name': student_name,
+            'room_code': room_code,
+            'status': 'online',
+            'preferred_language': target_lang
+        }, to=room_code)
         logger.info('Language updated for %s in room %s: %s', student_name, room_code, target_lang)
 
 @socketio.on('set_teacher_language_event')
@@ -996,12 +1088,55 @@ def get_quiz_results_endpoint(quiz_id):
         return jsonify({'error': 'Database error while loading quiz results', 'results': []}), 500
 
 # ---------------------------------------------------------------------------
-# CLASSROOM CONTENT MANAGEMENT REST APIS
+# CLASSROOM CONTENT & FULL DOCUMENT TRANSLATION REST APIS
 # ---------------------------------------------------------------------------
-ALLOWED_EXTENSIONS = {'pdf', 'ppt', 'pptx', 'doc', 'docx', 'txt', 'png', 'jpg', 'jpeg'}
+ALLOWED_EXTENSIONS = ALLOWED_DOCUMENT_EXTENSIONS
+
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def _parse_target_languages(raw_value):
+    if not raw_value:
+        return []
+    if isinstance(raw_value, list):
+        items = raw_value
+    else:
+        txt = str(raw_value).strip()
+        if txt.startswith('['):
+            try:
+                parsed = json.loads(txt)
+                items = parsed if isinstance(parsed, list) else []
+            except Exception:
+                items = [x.strip() for x in txt.split(',') if x.strip()]
+        else:
+            items = [x.strip() for x in txt.split(',') if x.strip()]
+    cleaned = []
+    for item in items:
+        norm = normalize_lang(str(item), default='')
+        if norm and norm not in cleaned:
+            cleaned.append(norm)
+    return cleaned
+
+
+def _authorize_room_content_access(room_code, student_name='', teacher_name=''):
+    """Follows the existing classroom access model for protected document routes."""
+    norm_room = str(room_code or '').strip().upper()
+    if not norm_room:
+        return False, None, (jsonify({'error': 'Missing room_code', 'status': 'failed'}), 400)
+    room = db.get_room(norm_room)
+    if not room:
+        return False, None, (jsonify({'error': 'Classroom not found', 'status': 'failed'}), 404)
+
+    t_name = str(teacher_name or '').strip()
+    s_name = str(student_name or '').strip()
+    if t_name and t_name.lower() == str(room.get('teacher_name', '')).strip().lower():
+        return True, 'teacher', None
+    if s_name and db.is_room_member(norm_room, s_name):
+        return True, 'student', None
+    return False, None, (jsonify({'error': 'Unauthorized classroom access for this document', 'status': 'failed'}), 403)
+
 
 @app.route('/api/content/upload', methods=['POST'])
 def upload_content_endpoint():
@@ -1009,11 +1144,15 @@ def upload_content_endpoint():
         return jsonify({'error': 'No file payload provided', 'status': 'failed'}), 400
 
     file = request.files['file']
-    room_code = request.form.get('room_code', '').strip()
-    teacher_name = request.form.get('teacher_name', 'Teacher').strip()
-    subject = request.form.get('subject', 'General').strip()
-    module_name = request.form.get('module_name', 'Module 1').strip()
-    lesson_title = request.form.get('lesson_title', 'Lesson 1').strip()
+    room_code = request.form.get('room_code', '').strip().upper()
+    teacher_name = request.form.get('teacher_name', 'Teacher').strip() or 'Teacher'
+    subject = request.form.get('subject', 'General').strip() or 'General'
+    module_name = request.form.get('module_name', 'Module 1').strip() or 'Module 1'
+    lesson_title = request.form.get('lesson_title', 'Lesson 1').strip() or 'Lesson 1'
+    source_language_input = request.form.get('source_language', 'auto').strip()
+    translation_mode = request.form.get('translation_mode', 'auto').strip().lower() or 'auto'
+    explicit_targets = _parse_target_languages(request.form.get('target_languages', ''))
+    async_run = request.form.get('async_translation', '1').strip() != '0'
 
     if not file or file.filename == '':
         return jsonify({'error': 'No file selected', 'status': 'failed'}), 400
@@ -1021,18 +1160,41 @@ def upload_content_endpoint():
     if not room_code:
         return jsonify({'error': 'Missing room_code', 'status': 'failed'}), 400
 
+    room = db.get_room(room_code)
+    if not room:
+        return jsonify({'error': 'Classroom not found', 'status': 'failed'}), 404
+
     if not allowed_file(file.filename):
-        return jsonify({'error': f'File type not allowed. Supported: {", ".join(ALLOWED_EXTENSIONS)}', 'status': 'failed'}), 400
+        return jsonify({'error': f'File type not allowed. Supported: {", ".join(sorted(ALLOWED_EXTENSIONS))}', 'status': 'failed'}), 400
 
     filename = secure_filename(file.filename)
-    timestamp_prefix = int(time.time())
+    if not filename or '.' not in filename:
+        return jsonify({'error': 'Invalid filename', 'status': 'failed'}), 400
+
+    timestamp_prefix = int(time.time() * 1000)
     unique_filename = f"{timestamp_prefix}_{filename}"
-    save_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
+    upload_dir = os.path.realpath(app.config['UPLOAD_FOLDER'])
+    os.makedirs(upload_dir, exist_ok=True)
+    save_path = os.path.realpath(os.path.join(upload_dir, unique_filename))
+    if not save_path.startswith(upload_dir + os.sep):
+        return jsonify({'error': 'Invalid upload destination path', 'status': 'failed'}), 400
 
     file.save(save_path)
-    file_size = os.path.getsize(save_path)
     file_ext = filename.rsplit('.', 1)[1].lower()
+    valid, val_msg = validate_uploaded_file_content(save_path, file_ext)
+    if not valid:
+        try:
+            os.remove(save_path)
+        except OSError:
+            pass
+        return jsonify({'error': val_msg, 'status': 'failed'}), 400
+
+    file_size = os.path.getsize(save_path)
     web_file_path = f"/static/uploads/{unique_filename}"
+    checksum = compute_file_sha256(save_path)
+
+    svc = get_doc_translation_service()
+    detected_src = svc.detect_source_language_quick(save_path, file_ext, hint=source_language_input)
 
     content_item = db.add_classroom_content(
         room_code=room_code,
@@ -1043,19 +1205,333 @@ def upload_content_endpoint():
         file_name=filename,
         file_path=web_file_path,
         file_type=file_ext,
-        file_size=file_size
+        file_size=file_size,
+        source_language=detected_src,
+        source_checksum=checksum,
     )
+
+    # Validate explicit target languages if provided
+    invalid_targets = [t for t in explicit_targets if not is_document_translation_supported(t)]
+    if translation_mode == 'selected' and invalid_targets:
+        return jsonify({
+            'error': f'Unsupported target language(s) for document translation: {", ".join(invalid_targets)}',
+            'status': 'failed'
+        }), 400
+
+    jobs = []
+    if translation_mode != 'none':
+        if translation_mode == 'selected' and explicit_targets:
+            jobs = svc.queue_translations_for_upload(
+                content_item,
+                target_languages=explicit_targets,
+                auto_from_students=False,
+                async_run=async_run,
+            )
+        else:
+            jobs = svc.queue_translations_for_upload(
+                content_item,
+                target_languages=explicit_targets or None,
+                auto_from_students=True,
+                async_run=async_run,
+            )
+
+    serialized_jobs = [serialize_translation_for_api(j) for j in jobs]
+    content_item['translations'] = serialized_jobs
+    content_item['original_download_url'] = f"/api/documents/original/{content_item['id']}?room_code={room_code}"
 
     notif = db.create_notification(room_code, 'student', 'content', f'📁 New Content Uploaded: {lesson_title} ({filename})')
     socketio.emit('content_uploaded_broadcast', content_item, to=room_code)
     socketio.emit('notification_broadcast', notif, to=room_code)
 
-    return jsonify({'status': 'success', 'content': content_item})
+    return jsonify({
+        'status': 'success',
+        'content': content_item,
+        'translations': serialized_jobs,
+    })
+
 
 @app.route('/api/content/<room_code>')
 def get_classroom_content_endpoint(room_code):
-    content_list = db.get_classroom_content(room_code)
-    return jsonify({'content': content_list})
+    norm_room = str(room_code or '').strip().upper()
+    student_name = request.args.get('student_name', '').strip()
+    pref_override = request.args.get('preferred_language', '').strip()
+    auto_request = request.args.get('auto_request', '0').strip() == '1'
+
+    student_pref_lang = None
+    if pref_override:
+        student_pref_lang = normalize_lang(pref_override, default='en')
+    elif student_name:
+        member = db.get_room_member(norm_room, student_name)
+        if member:
+            student_pref_lang = normalize_lang(member.get('preferred_language', 'en'), default='en')
+
+    content_list = db.get_classroom_content(norm_room)
+    all_translations = db.get_translations_for_room(norm_room)
+    by_content = {}
+    for tr in all_translations:
+        by_content.setdefault(tr['content_id'], []).append(tr)
+
+    svc = get_doc_translation_service()
+    enriched = []
+    for item in content_list:
+        c_id = item['id']
+        tr_list = by_content.get(c_id, [])
+        tr_map = {t['target_language']: t for t in tr_list}
+        serialized_list = [serialize_translation_for_api(t) for t in tr_list]
+
+        entry = dict(item)
+        entry['translations'] = serialized_list
+        entry['original_download_url'] = f"/api/documents/original/{c_id}?room_code={norm_room}"
+
+        if student_pref_lang:
+            entry['student_preferred_language'] = student_pref_lang
+            src_lang = normalize_lang(item.get('source_language', 'auto'), default='auto')
+            if src_lang != 'auto' and src_lang == student_pref_lang:
+                entry['preferred_translation'] = {
+                    'status': 'source_language_match',
+                    'target_language': student_pref_lang,
+                    'source_language': src_lang,
+                    'download_url': entry['original_download_url'],
+                    'message': 'Original document is already in your preferred language.',
+                }
+            elif not is_document_translation_supported(student_pref_lang):
+                entry['preferred_translation'] = {
+                    'status': 'unsupported_language',
+                    'target_language': student_pref_lang,
+                    'error_message': f'Full document translation is not supported for {student_pref_lang} by the active translation provider.',
+                }
+            else:
+                pref_job = tr_map.get(student_pref_lang)
+                if pref_job is None and auto_request:
+                    try:
+                        pref_job = svc.request_translation(c_id, student_pref_lang, async_run=True)
+                        if pref_job:
+                            serialized_list.append(serialize_translation_for_api(pref_job))
+                    except Exception as exc:
+                        logger.warning('Auto-request translation failed for content %s -> %s: %s', c_id, student_pref_lang, exc)
+                entry['preferred_translation'] = serialize_translation_for_api(pref_job) if pref_job else {
+                    'status': 'not_requested',
+                    'target_language': student_pref_lang,
+                }
+        enriched.append(entry)
+
+    return jsonify({
+        'content': enriched,
+        'student_preferred_language': student_pref_lang,
+    })
+
+
+@app.route('/api/documents/languages', methods=['GET'])
+def get_document_languages_endpoint():
+    return jsonify({
+        'status': 'success',
+        'languages': get_document_supported_languages(),
+        'all_languages': get_supported_languages(),
+        'provider': get_doc_translation_service().translator.get_provider_summary(),
+    })
+
+
+@app.route('/api/documents/<int:content_id>/translate', methods=['POST'])
+def request_document_translation_endpoint(content_id):
+    data = request.get_json(silent=True) or {}
+    room_code = str(data.get('room_code', '')).strip().upper()
+    student_name = str(data.get('student_name', '')).strip()
+    teacher_name = str(data.get('teacher_name', '')).strip()
+    async_run = bool(data.get('async_translation', True))
+
+    content = db.get_content_by_id(content_id)
+    if not content:
+        return jsonify({'error': 'Document not found', 'status': 'failed'}), 404
+    if not room_code:
+        room_code = content['room_code']
+    if content['room_code'] != room_code:
+        return jsonify({'error': 'Document does not belong to this classroom', 'status': 'failed'}), 403
+
+    ok, _role, err_resp = _authorize_room_content_access(room_code, student_name=student_name, teacher_name=teacher_name)
+    if not ok:
+        return err_resp
+
+    targets = _parse_target_languages(data.get('target_languages') or data.get('target_language'))
+    if not targets:
+        return jsonify({'error': 'Missing target_language or target_languages', 'status': 'failed'}), 400
+
+    invalid = [t for t in targets if not is_document_translation_supported(t)]
+    if invalid:
+        return jsonify({'error': f'Unsupported target language(s): {", ".join(invalid)}', 'status': 'failed'}), 400
+
+    svc = get_doc_translation_service()
+    jobs = []
+    for tgt in targets:
+        src_lang = normalize_lang(content.get('source_language', 'auto'), default='auto')
+        if src_lang != 'auto' and src_lang == tgt:
+            jobs.append({
+                'status': 'source_language_match',
+                'content_id': content_id,
+                'target_language': tgt,
+                'download_url': f"/api/documents/original/{content_id}?room_code={room_code}",
+            })
+            continue
+        job = svc.request_translation(content_id, tgt, async_run=async_run)
+        if job:
+            jobs.append(serialize_translation_for_api(job))
+
+    return jsonify({'status': 'success', 'translations': jobs}), 202
+
+
+@app.route('/api/documents/<int:content_id>/translations', methods=['GET'])
+def list_document_translations_endpoint(content_id):
+    content = db.get_content_by_id(content_id)
+    if not content:
+        return jsonify({'error': 'Document not found', 'translations': []}), 404
+    room_code = request.args.get('room_code', '').strip().upper()
+    if room_code and content['room_code'] != room_code:
+        return jsonify({'error': 'Document does not belong to this classroom', 'translations': []}), 403
+    translations = [serialize_translation_for_api(t) for t in db.get_translations_for_content(content_id)]
+    return jsonify({'status': 'success', 'content_id': content_id, 'translations': translations})
+
+
+@app.route('/api/documents/<int:content_id>/status/<target_language>', methods=['GET'])
+def get_document_translation_status_endpoint(content_id, target_language):
+    content = db.get_content_by_id(content_id)
+    if not content:
+        return jsonify({'error': 'Document not found', 'status': 'failed'}), 404
+    room_code = request.args.get('room_code', '').strip().upper()
+    if room_code and content['room_code'] != room_code:
+        return jsonify({'error': 'Document does not belong to this classroom', 'status': 'failed'}), 403
+
+    norm_lang = normalize_lang(target_language, default='')
+    if not norm_lang or not is_supported_language(norm_lang):
+        return jsonify({'error': 'Invalid target language', 'status': 'failed'}), 400
+
+    job = db.get_translation(content_id, norm_lang)
+    if not job:
+        return jsonify({'status': 'not_found', 'content_id': content_id, 'target_language': norm_lang}), 404
+    return jsonify({'status': 'success', 'translation': serialize_translation_for_api(job)})
+
+
+@app.route('/api/documents/<int:content_id>/retry/<target_language>', methods=['POST'])
+def retry_document_translation_endpoint(content_id, target_language):
+    data = request.get_json(silent=True) or {}
+    room_code = str(data.get('room_code') or request.args.get('room_code', '')).strip().upper()
+    student_name = str(data.get('student_name') or request.args.get('student_name', '')).strip()
+    teacher_name = str(data.get('teacher_name') or request.args.get('teacher_name', '')).strip()
+    async_run = bool(data.get('async_translation', True))
+
+    content = db.get_content_by_id(content_id)
+    if not content:
+        return jsonify({'error': 'Document not found', 'status': 'failed'}), 404
+    if not room_code:
+        room_code = content['room_code']
+    if content['room_code'] != room_code:
+        return jsonify({'error': 'Document does not belong to this classroom', 'status': 'failed'}), 403
+
+    ok, _role, err_resp = _authorize_room_content_access(room_code, student_name=student_name, teacher_name=teacher_name)
+    if not ok:
+        return err_resp
+
+    norm_lang = normalize_lang(target_language, default='')
+    if not is_document_translation_supported(norm_lang):
+        return jsonify({'error': 'Unsupported target language', 'status': 'failed'}), 400
+
+    job = get_doc_translation_service().retry_translation(content_id, norm_lang, async_run=async_run)
+    return jsonify({'status': 'success', 'translation': serialize_translation_for_api(job)}), 202
+
+
+@app.route('/api/documents/download/<int:content_id>/<target_language>', methods=['GET'])
+def download_translated_document_endpoint(content_id, target_language):
+    room_code = request.args.get('room_code', '').strip().upper()
+    student_name = request.args.get('student_name', '').strip()
+    teacher_name = request.args.get('teacher_name', '').strip()
+    inline = request.args.get('inline', '0').strip() == '1'
+
+    content = db.get_content_by_id(content_id)
+    if not content:
+        return jsonify({'error': 'Document not found', 'status': 'failed'}), 404
+    if content['room_code'] != room_code:
+        return jsonify({'error': 'Document does not belong to this classroom', 'status': 'failed'}), 403
+
+    ok, _role, err_resp = _authorize_room_content_access(room_code, student_name=student_name, teacher_name=teacher_name)
+    if not ok:
+        return err_resp
+
+    norm_lang = normalize_lang(target_language, default='')
+    if not norm_lang or not is_supported_language(norm_lang):
+        return jsonify({'error': 'Invalid target language', 'status': 'failed'}), 400
+
+    job = db.get_translation(content_id, norm_lang)
+    if not job:
+        return jsonify({'error': 'Translation not found for this language', 'status': 'failed'}), 404
+    if job['status'] != 'completed':
+        return jsonify({'error': f'Translation is currently {job["status"]}', 'status': job['status']}), 409
+
+    abs_path = resolve_translated_file_path(job.get('translated_file_path', ''))
+    if not abs_path or not os.path.isfile(abs_path) or os.path.getsize(abs_path) == 0:
+        return jsonify({'error': 'Translated file missing on storage', 'status': 'failed'}), 404
+
+    download_name = job.get('translated_file_name') or os.path.basename(abs_path)
+    return send_file(abs_path, as_attachment=not inline, download_name=download_name)
+
+
+@app.route('/api/documents/preview/<int:content_id>/<target_language>', methods=['GET'])
+def preview_translated_document_endpoint(content_id, target_language):
+    room_code = request.args.get('room_code', '').strip().upper()
+    student_name = request.args.get('student_name', '').strip()
+    teacher_name = request.args.get('teacher_name', '').strip()
+
+    content = db.get_content_by_id(content_id)
+    if not content:
+        return jsonify({'error': 'Document not found', 'status': 'failed'}), 404
+    if content['room_code'] != room_code:
+        return jsonify({'error': 'Document does not belong to this classroom', 'status': 'failed'}), 403
+
+    ok, _role, err_resp = _authorize_room_content_access(room_code, student_name=student_name, teacher_name=teacher_name)
+    if not ok:
+        return err_resp
+
+    norm_lang = normalize_lang(target_language, default='')
+    job = db.get_translation(content_id, norm_lang)
+    if not job or job['status'] != 'completed':
+        return jsonify({'error': 'Completed translation not available for preview', 'status': 'failed'}), 404
+
+    abs_path = resolve_translated_file_path(job.get('translated_file_path', ''))
+    if not abs_path or not os.path.isfile(abs_path):
+        return jsonify({'error': 'Translated file missing on storage', 'status': 'failed'}), 404
+
+    preview_text = extract_preview_text(abs_path, job.get('file_type', ''))
+    serialized = serialize_translation_for_api(job)
+    return jsonify({
+        'status': 'success',
+        'translation': serialized,
+        'preview_text': preview_text,
+        'inline_url': f"/api/documents/download/{content_id}/{norm_lang}?room_code={room_code}&inline=1"
+        + (f"&teacher_name={teacher_name}" if teacher_name else f"&student_name={student_name}"),
+    })
+
+
+@app.route('/api/documents/original/<int:content_id>', methods=['GET'])
+def download_original_document_endpoint(content_id):
+    room_code = request.args.get('room_code', '').strip().upper()
+    student_name = request.args.get('student_name', '').strip()
+    teacher_name = request.args.get('teacher_name', '').strip()
+    inline = request.args.get('inline', '0').strip() == '1'
+
+    content = db.get_content_by_id(content_id)
+    if not content:
+        return jsonify({'error': 'Document not found', 'status': 'failed'}), 404
+    if room_code and content['room_code'] != room_code:
+        return jsonify({'error': 'Document does not belong to this classroom', 'status': 'failed'}), 403
+
+    effective_room = room_code or content['room_code']
+    if student_name or teacher_name:
+        ok, _role, err_resp = _authorize_room_content_access(effective_room, student_name=student_name, teacher_name=teacher_name)
+        if not ok:
+            return err_resp
+
+    src_path = get_doc_translation_service().resolve_source_file_path(content)
+    if not src_path or not os.path.isfile(src_path):
+        return jsonify({'error': 'Original file missing on storage', 'status': 'failed'}), 404
+
+    return send_file(src_path, as_attachment=not inline, download_name=content['file_name'])
 
 # ---------------------------------------------------------------------------
 # CLASSROOM ANALYTICS & STUDENT PERFORMANCE REST APIS
@@ -1296,6 +1772,13 @@ if __name__ == '__main__':
         get_engine()
     except Exception:
         logger.warning('Inference engine failed to load at startup — /predict will be unavailable until resolved')
+
+    try:
+        recovered = get_doc_translation_service().recover_pending_jobs(async_run=True)
+        if recovered:
+            logger.info('Recovered %d pending/interrupted document translation job(s)', len(recovered))
+    except Exception as exc:
+        logger.warning('Failed to recover pending document translation jobs: %s', exc)
 
     port = int(os.environ.get('PORT', 5001))
     host = '0.0.0.0'

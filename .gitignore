@@ -90,6 +90,7 @@ models/word_label_mapping.json
 # Uploads — user-uploaded files, not tracked in git
 # ============================================================
 static/uploads/
+data/translated_documents/
 
 # ============================================================
 # Videos
