@@ -13,32 +13,27 @@ import urllib.request
 
 logger = logging.getLogger('sign_ai.translation_engine')
 
+try:
+    from src.config import LANGUAGE_CATALOG
+except ImportError:
+    from config import LANGUAGE_CATALOG
+
 SUPPORTED_LANGUAGES = {
-    'hi': {'code': 'hi', 'name': 'Hindi', 'native': 'हिन्दी', 'bcp47': 'hi-IN'},
-    'sat': {'code': 'sat', 'name': 'Santhali', 'native': 'ᱥᱟᱱᱛᱟᱲᱤ', 'bcp47': 'sat-IN'},
-    'hoc': {'code': 'hoc', 'name': 'Ho', 'native': 'ᱦᱚ', 'bcp47': 'hoc-IN'},
-    'unr': {'code': 'unr', 'name': 'Mundari', 'native': 'ᱢᱩᱱᱰᱟᱨᱤ', 'bcp47': 'unr-IN'},
-    'en': {'code': 'en', 'name': 'English', 'native': 'English', 'bcp47': 'en-US'},
-    'te': {'code': 'te', 'name': 'Telugu', 'native': 'తెలుగు', 'bcp47': 'te-IN'},
-    'ta': {'code': 'ta', 'name': 'Tamil', 'native': 'தமிழ்', 'bcp47': 'ta-IN'},
-    'kn': {'code': 'kn', 'name': 'Kannada', 'native': 'ಕನ್ನಡ', 'bcp47': 'kn-IN'},
-    'ml': {'code': 'ml', 'name': 'Malayalam', 'native': 'മലയാളം', 'bcp47': 'ml-IN'},
-    'bn': {'code': 'bn', 'name': 'Bengali', 'native': 'বাংলা', 'bcp47': 'bn-IN'},
-    'mr': {'code': 'mr', 'name': 'Marathi', 'native': 'मराठी', 'bcp47': 'mr-IN'}
+    code: dict(meta) for code, meta in LANGUAGE_CATALOG.items()
 }
 
 LANG_ALIAS_MAP = {
-    'hindi': 'hi', 'hi': 'hi',
+    'hindi': 'hi', 'hi': 'hi', 'hin': 'hi',
     'santhali': 'sat', 'sat': 'sat', 'santali': 'sat',
     'ho': 'hoc', 'hoc': 'hoc',
     'mundari': 'unr', 'unr': 'unr',
-    'english': 'en', 'en': 'en',
-    'telugu': 'te', 'te': 'te',
-    'tamil': 'ta', 'ta': 'ta',
-    'kannada': 'kn', 'kn': 'kn',
-    'malayalam': 'ml', 'ml': 'ml',
-    'bengali': 'bn', 'bn': 'bn',
-    'marathi': 'mr', 'mr': 'mr'
+    'english': 'en', 'en': 'en', 'eng': 'en',
+    'telugu': 'te', 'te': 'te', 'tel': 'te',
+    'tamil': 'ta', 'ta': 'ta', 'tam': 'ta',
+    'kannada': 'kn', 'kn': 'kn', 'kan': 'kn',
+    'malayalam': 'ml', 'ml': 'ml', 'mal': 'ml',
+    'bengali': 'bn', 'bn': 'bn', 'bangla': 'bn', 'ben': 'bn',
+    'marathi': 'mr', 'mr': 'mr', 'mar': 'mr'
 }
 
 # ---------------------------------------------------------------------------
@@ -320,12 +315,36 @@ OFFLINE_DICTIONARY = {
 # Translation Memory Cache for ultra-fast session lookup
 _SESSION_TRANSLATION_CACHE = {}
 
-def normalize_lang(code: str) -> str:
+def normalize_lang(code: str, default: str = 'hi') -> str:
     """Normalizes language code/string to standard key."""
     if not code:
-        return 'hi'
+        return default
     clean = str(code).strip().lower()
-    return LANG_ALIAS_MAP.get(clean, 'hi')
+    if clean in ('auto', 'detect'):
+        return 'auto'
+    if clean in LANG_ALIAS_MAP:
+        return LANG_ALIAS_MAP[clean]
+    # Handle BCP-47 like en-US, hi-IN, te-IN
+    base = clean.split('-')[0].split('_')[0]
+    return LANG_ALIAS_MAP.get(base, default)
+
+
+def is_supported_language(code: str) -> bool:
+    norm = normalize_lang(code, default='')
+    return norm in SUPPORTED_LANGUAGES
+
+
+def is_document_translation_supported(code: str) -> bool:
+    norm = normalize_lang(code, default='')
+    meta = SUPPORTED_LANGUAGES.get(norm)
+    return bool(meta and meta.get('document_supported', False))
+
+
+def get_document_supported_languages() -> dict:
+    return {
+        code: meta for code, meta in SUPPORTED_LANGUAGES.items()
+        if meta.get('document_supported', False)
+    }
 
 def _try_online_google_gtx(clean_text: str, src_lang: str, tgt_lang: str) -> str:
     """Fast Google Translate GTX free endpoint."""

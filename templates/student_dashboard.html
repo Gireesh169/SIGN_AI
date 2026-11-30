@@ -189,16 +189,16 @@
                 <label for="studentLangSelect" style="color: var(--text-muted); font-size: 0.85rem; font-weight: 600;">🌐 Language:</label>
                 <select id="studentLangSelect" style="background: #ffffff; border: 1px solid #cbd5e1; color: var(--text-main); padding: 0.35rem 0.6rem; border-radius: 0.4rem; font-size: 0.85rem;" onchange="onStudentLangChange()">
                     <option value="en">English</option>
-                    <option value="hi" selected>हिन्दी (Hindi)</option>
+                    <option value="hi">हिन्दी (Hindi)</option>
                     <option value="te">తెలుగు (Telugu)</option>
-                    <option value="sat">ᱥᱟᱱᱛᱟᱲᱤ (Santhali)</option>
-                    <option value="hoc">ᱦᱚ (Ho)</option>
-                    <option value="unr">ᱢᱩᱱᱰᱟᱨᱤ (Mundari)</option>
                     <option value="ta">தமிழ் (Tamil)</option>
                     <option value="kn">ಕನ್ನಡ (Kannada)</option>
                     <option value="ml">മലയാളം (Malayalam)</option>
                     <option value="bn">বাংলা (Bengali)</option>
                     <option value="mr">मराठी (Marathi)</option>
+                    <option value="sat">ᱥᱟᱱᱛᱟᱲᱤ (Santhali)</option>
+                    <option value="hoc">ᱦᱚ (Ho — Speech/Chat Only)</option>
+                    <option value="unr">ᱢᱩᱱᱰᱟᱨᱤ (Mundari — Speech/Chat Only)</option>
                 </select>
             </div>
 
@@ -352,9 +352,32 @@
 
         <!-- CONTENT LIBRARY PANEL -->
         <div id="content-panel" class="glass-card" style="padding: 1.5rem; margin-bottom: 1.5rem; display: none;">
-            <h4 style="color: var(--primary-color); margin-top:0;">📁 Classroom Content & Notes</h4>
-            <div id="content-list-student-container" class="timeline-list">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:0.9rem;">
+                <div>
+                    <h4 style="color: var(--primary-color); margin:0;">📁 Classroom Content & Translated Materials</h4>
+                    <div id="student-content-lang-banner" style="font-size:0.84rem; color:var(--text-muted); margin-top:0.2rem;">
+                        Preferred Language: <strong id="student-content-lang-label">HINDI</strong> — Translated copies load automatically.
+                    </div>
+                </div>
+                <button type="button" class="btn btn-secondary" onclick="loadStudentContent()" style="padding:0.35rem 0.8rem; font-size:0.82rem;">🔄 Refresh Materials</button>
+            </div>
+            <div id="content-list-student-container" class="timeline-list" style="max-height: 560px;">
                 <!-- Loaded dynamically -->
+            </div>
+        </div>
+
+        <!-- STUDENT DOCUMENT PREVIEW MODAL -->
+        <div id="studentDocPreviewModal" class="modal-overlay" style="display:none;">
+            <div class="modal-card" style="max-width: 820px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+                    <h3 id="studentDocPreviewTitle" style="margin:0; color:var(--primary-color);">Document Preview</h3>
+                    <button type="button" class="btn btn-secondary" onclick="closeStudentDocPreview()" style="padding:0.3rem 0.7rem;">✖ Close</button>
+                </div>
+                <div id="studentDocPreviewMeta" style="font-size:0.82rem; color:var(--text-muted); margin-bottom:0.65rem;"></div>
+                <div id="studentDocPreviewBody" style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.5rem; padding:0.9rem; max-height:60vh; overflow-y:auto; white-space:pre-wrap; font-size:0.92rem; line-height:1.5;"></div>
+                <div style="margin-top:0.9rem; display:flex; justify-content:flex-end; gap:0.6rem;">
+                    <a id="studentDocPreviewDownloadBtn" href="#" class="btn btn-primary" target="_blank">📥 Download Complete Translated File</a>
+                </div>
             </div>
         </div>
 
@@ -475,7 +498,7 @@
     <script>
         const ROOM_CODE = "{{ room.room_code }}";
         const STUDENT_NAME = "{{ student_name }}";
-        let selectedLanguage = 'hi'; // Default Hindi
+        let selectedLanguage = "{{ preferred_language or 'hi' }}";
         let activeQuestionId = "{{ latest_question.question_id if latest_question else '' }}";
         let currentTeacherEnglish = "{{ latest_question.question_text if latest_question else '' }}";
         let currentTeacherSrcLang = "{{ room.teacher_language or 'en' }}";
@@ -516,6 +539,10 @@
         }
 
         document.addEventListener('DOMContentLoaded', () => {
+            const select = document.getElementById('studentLangSelect');
+            if (select && selectedLanguage) {
+                select.value = selectedLanguage;
+            }
             onStudentLangChange();
             initMediaPipe();
         });
@@ -575,32 +602,104 @@
             }
         });
 
+        function isContentPanelOpen() {
+            const panel = document.getElementById('content-panel');
+            return panel && panel.style.display !== 'none';
+        }
+
+        socket.on('content_uploaded_broadcast', () => {
+            if (isContentPanelOpen()) loadStudentContent();
+        });
+        socket.on('document_translation_started', (data) => {
+            if (isContentPanelOpen() && data.target_language === selectedLanguage) loadStudentContent();
+        });
+        socket.on('document_translation_progress', (data) => {
+            if (isContentPanelOpen() && data.target_language === selectedLanguage) loadStudentContent();
+        });
+        socket.on('document_translation_completed', (data) => {
+            if (data.target_language === selectedLanguage) {
+                showToast(`📄 Translated material ready in ${LANG_NAME_MAP[selectedLanguage] || selectedLanguage.toUpperCase()}`, 'Material Ready');
+            }
+            if (isContentPanelOpen()) loadStudentContent();
+        });
+        socket.on('document_translation_failed', (data) => {
+            if (isContentPanelOpen() && data.target_language === selectedLanguage) loadStudentContent();
+        });
+
+        let langSwitchSeq = 0;
+        let langSwitchAbort = null;
+        let studentContentAbort = null;
+        const clientInstructionCache = {};
+
         async function onStudentLangChange() {
             const select = document.getElementById('studentLangSelect');
             if (!select) return;
             selectedLanguage = select.value;
-            const langName = LANG_NAME_MAP[selectedLanguage] || selectedLanguage.toUpperCase();
-            
+            const mySeq = ++langSwitchSeq;
+            const targetLang = selectedLanguage;
+            const langName = LANG_NAME_MAP[targetLang] || targetLang.toUpperCase();
+
+            // 1. Instant synchronous UI updates (0ms)
             const trHeader = document.getElementById('translated-header-label');
             if (trHeader) trHeader.textContent = `TRANSLATED INSTRUCTION (${langName}):`;
-            
+
             const signHeader = document.getElementById('sign-translated-header-label');
             if (signHeader) signHeader.textContent = `TRANSLATED (${langName})`;
 
+            const contentLangLabel = document.getElementById('student-content-lang-label');
+            if (contentLangLabel) contentLangLabel.textContent = langName;
+
             if (studentSpeechRecognition) {
-                studentSpeechRecognition.lang = getLangLocale(selectedLanguage);
+                studentSpeechRecognition.lang = getLangLocale(targetLang);
             }
 
-            socket.emit('set_language_event', { room_code: ROOM_CODE, student_name: STUDENT_NAME, target_language: selectedLanguage });
-            
-            await translateTeacherInstruction();
-            if (lastPredictedSign) await translateDetectedSign(lastPredictedSign);
+            if (langSwitchAbort) {
+                try { langSwitchAbort.abort(); } catch (_) {}
+            }
+            langSwitchAbort = new AbortController();
+            const signal = langSwitchAbort.signal;
+
+            // Emit Socket.IO preference update immediately
+            socket.emit('set_language_event', { room_code: ROOM_CODE, student_name: STUDENT_NAME, target_language: targetLang });
+
+            // 2. Persist language via fast REST API AND refresh UI in parallel (never blocking each other)
+            const persistPromise = fetch('/api/student/language', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ room_code: ROOM_CODE, student_name: STUDENT_NAME, target_language: targetLang }),
+                signal,
+            }).catch(() => {});
+
+            const tasks = [
+                persistPromise,
+                translateTeacherInstruction(mySeq, targetLang, signal),
+            ];
+            if (lastPredictedSign) {
+                tasks.push(translateDetectedSign(lastPredictedSign));
+            }
+            if (isContentPanelOpen()) {
+                tasks.push(loadStudentContent());
+            }
+            await Promise.allSettled(tasks);
         }
 
-        async function translateTeacherInstruction() {
-            const textToTranslate = (currentTeacherEnglish && !currentTeacherEnglish.includes('Waiting for')) 
-                ? currentTeacherEnglish 
+        async function translateTeacherInstruction(seq = langSwitchSeq, targetLang = selectedLanguage, signal = null) {
+            const textToTranslate = (currentTeacherEnglish && !currentTeacherEnglish.includes('Waiting for'))
+                ? currentTeacherEnglish
                 : "Waiting for teacher instruction...";
+            const elem = document.getElementById('student-teacher-translated');
+            const cacheKey = `${currentTeacherSrcLang || 'en'}:${targetLang}:${textToTranslate}`;
+            if (clientInstructionCache[cacheKey]) {
+                currentTeacherTranslated = clientInstructionCache[cacheKey];
+                if (elem && seq === langSwitchSeq) elem.textContent = `"${currentTeacherTranslated}"`;
+                return;
+            }
+
+            const timeoutController = new AbortController();
+            const timerId = setTimeout(() => timeoutController.abort(), 5000);
+            if (signal) {
+                signal.addEventListener('abort', () => timeoutController.abort(), { once: true });
+            }
 
             try {
                 const res = await fetch('/api/translate', {
@@ -609,21 +708,25 @@
                     body: JSON.stringify({
                         text: textToTranslate,
                         source_language: currentTeacherSrcLang || 'en',
-                        target_language: selectedLanguage
-                    })
+                        target_language: targetLang
+                    }),
+                    signal: timeoutController.signal,
                 });
                 const data = await res.json();
+                if (seq !== langSwitchSeq || targetLang !== selectedLanguage) return;
                 if (data && data.translated_text && data.status !== 'failed') {
                     currentTeacherTranslated = data.translated_text;
-                    const elem = document.getElementById('student-teacher-translated');
+                    clientInstructionCache[cacheKey] = currentTeacherTranslated;
                     if (elem) elem.textContent = `"${currentTeacherTranslated}"`;
                 } else {
-                    const elem = document.getElementById('student-teacher-translated');
                     if (elem) elem.textContent = `"${textToTranslate}"`;
                 }
             } catch (err) {
-                const elem = document.getElementById('student-teacher-translated');
-                if (elem) elem.textContent = `"${textToTranslate}"`;
+                if (seq === langSwitchSeq && targetLang === selectedLanguage && elem && err.name !== 'AbortError') {
+                    elem.textContent = `"${textToTranslate}"`;
+                }
+            } finally {
+                clearTimeout(timerId);
             }
         }
 
@@ -1727,20 +1830,187 @@
             `;
         }
 
+        let studentContentPollTimer = null;
+
+        async function retryStudentDocumentTranslation(contentId, langCode) {
+            try {
+                const res = await fetch(`/api/documents/${contentId}/retry/${encodeURIComponent(langCode)}`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ room_code: ROOM_CODE, student_name: STUDENT_NAME })
+                });
+                if (res.ok) {
+                    showToast('Retrying document translation...', 'Retry Started');
+                    loadStudentContent();
+                } else {
+                    const data = await res.json();
+                    alert(data.error || 'Could not retry translation.');
+                }
+            } catch (err) {
+                alert('Error requesting retry: ' + err.message);
+            }
+        }
+
+        async function previewStudentDocument(contentId, langCode) {
+            const modal = document.getElementById('studentDocPreviewModal');
+            const titleEl = document.getElementById('studentDocPreviewTitle');
+            const metaEl = document.getElementById('studentDocPreviewMeta');
+            const bodyEl = document.getElementById('studentDocPreviewBody');
+            const dlBtn = document.getElementById('studentDocPreviewDownloadBtn');
+            modal.style.display = 'flex';
+            titleEl.textContent = 'Loading translated document...';
+            metaEl.textContent = '';
+            bodyEl.textContent = 'Fetching preview...';
+
+            try {
+                const res = await fetch(`/api/documents/preview/${contentId}/${encodeURIComponent(langCode)}?room_code=${encodeURIComponent(ROOM_CODE)}&student_name=${encodeURIComponent(STUDENT_NAME)}`);
+                const data = await res.json();
+                if (!res.ok) {
+                    titleEl.textContent = 'Preview Unavailable';
+                    bodyEl.textContent = data.error || 'Unable to load preview.';
+                    return;
+                }
+                const tr = data.translation || {};
+                titleEl.textContent = `📄 ${tr.translated_file_name || 'Translated Material'} (${tr.target_language_name || langCode.toUpperCase()})`;
+                const limHtml = (tr.limitations && tr.limitations.length)
+                    ? `<div style="margin-top:0.3rem; color:var(--accent-amber);"><strong>Notes:</strong> ${escapeHtml(tr.limitations.join(' | '))}</div>` : '';
+                metaEl.innerHTML = `Format: <strong>${escapeHtml((tr.file_type || '').toUpperCase())}</strong> • Provider: <strong>${escapeHtml(tr.provider_used || 'NMT')}</strong>${limHtml}`;
+                dlBtn.href = `/api/documents/download/${contentId}/${encodeURIComponent(langCode)}?room_code=${encodeURIComponent(ROOM_CODE)}&student_name=${encodeURIComponent(STUDENT_NAME)}`;
+
+                if ((tr.file_type || '').toLowerCase() === 'pdf' && data.inline_url) {
+                    bodyEl.innerHTML = `<iframe src="${escapeHtml(data.inline_url)}" style="width:100%; height:52vh; border:1px solid #cbd5e1; border-radius:0.4rem;"></iframe>`;
+                } else {
+                    bodyEl.textContent = data.preview_text || '[Download the translated file to view full formatted content.]';
+                }
+            } catch (err) {
+                titleEl.textContent = 'Preview Error';
+                bodyEl.textContent = err.message;
+            }
+        }
+
+        function closeStudentDocPreview() {
+            document.getElementById('studentDocPreviewModal').style.display = 'none';
+        }
+
         async function loadStudentContent() {
-            const res = await fetch(`/api/content/${ROOM_CODE}`);
-            const data = await res.json();
             const container = document.getElementById('content-list-student-container');
-            container.innerHTML = (data.content || []).map(c => `
-                <div class="timeline-item">
-                    <div class="timeline-header">
-                        <span>📄 ${c.lesson_title}</span>
-                        <span class="badge badge-secondary">${c.file_type.toUpperCase()}</span>
+            const reqLang = selectedLanguage;
+            const langName = LANG_NAME_MAP[reqLang] || reqLang.toUpperCase();
+            const langLabel = document.getElementById('student-content-lang-label');
+            if (langLabel) langLabel.textContent = langName;
+
+            if (studentContentPollTimer) { clearTimeout(studentContentPollTimer); studentContentPollTimer = null; }
+            if (studentContentAbort) {
+                try { studentContentAbort.abort(); } catch (_) {}
+            }
+            studentContentAbort = new AbortController();
+
+            const url = `/api/content/${encodeURIComponent(ROOM_CODE)}?student_name=${encodeURIComponent(STUDENT_NAME)}&preferred_language=${encodeURIComponent(reqLang)}&auto_request=1`;
+            let data;
+            try {
+                const res = await fetch(url, { signal: studentContentAbort.signal });
+                data = await res.json();
+            } catch (err) {
+                if (err.name === 'AbortError') return;
+                container.innerHTML = `<p style="color:var(--accent-red);">Failed to load materials: ${escapeHtml(err.message)}</p>`;
+                return;
+            }
+            // Guard against stale response after another language switch
+            if (reqLang !== selectedLanguage) return;
+
+            const items = data.content || [];
+            let hasActiveJobs = false;
+
+            container.innerHTML = items.map(c => {
+                const pref = c.preferred_translation || {};
+                const status = pref.status || 'not_requested';
+                const origUrl = `/api/documents/original/${c.id}?room_code=${encodeURIComponent(ROOM_CODE)}&student_name=${encodeURIComponent(STUDENT_NAME)}`;
+                let statusBlock = '';
+
+                if (status === 'source_language_match') {
+                    statusBlock = `
+                        <div style="background:var(--accent-green-bg); border:1px solid var(--accent-green-border); border-radius:0.45rem; padding:0.6rem 0.8rem; margin-top:0.55rem;">
+                            <div style="color:var(--accent-green); font-weight:700; font-size:0.85rem;">✅ Original material is already in ${escapeHtml(langName)}</div>
+                            <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.45rem;">
+                                <a href="${origUrl}" target="_blank" class="btn btn-primary" style="padding:0.3rem 0.7rem; font-size:0.82rem;">📥 Download ${escapeHtml(langName)} Document</a>
+                            </div>
+                        </div>
+                    `;
+                } else if (status === 'completed') {
+                    const dlUrl = `/api/documents/download/${c.id}/${encodeURIComponent(reqLang)}?room_code=${encodeURIComponent(ROOM_CODE)}&student_name=${encodeURIComponent(STUDENT_NAME)}`;
+                    const limHtml = (pref.limitations && pref.limitations.length)
+                        ? `<div style="font-size:0.78rem; color:var(--accent-amber); margin-top:0.35rem;">ℹ️ ${escapeHtml(pref.limitations.join(' | '))}</div>` : '';
+                    statusBlock = `
+                        <div style="background:var(--accent-green-bg); border:1px solid var(--accent-green-border); border-radius:0.45rem; padding:0.65rem 0.8rem; margin-top:0.55rem;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.4rem;">
+                                <strong style="color:var(--accent-green); font-size:0.86rem;">✅ ${escapeHtml(langName)} Translation Ready: ${escapeHtml(pref.translated_file_name || '')}</strong>
+                                <span class="badge badge-success">${escapeHtml((pref.file_type || c.file_type).toUpperCase())}</span>
+                            </div>
+                            ${limHtml}
+                            <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.5rem;">
+                                <a href="${dlUrl}" class="btn btn-primary" style="padding:0.32rem 0.75rem; font-size:0.82rem;">📥 Download Translated (${escapeHtml(langName)})</a>
+                                <button type="button" class="btn btn-secondary" onclick="previewStudentDocument(${c.id}, '${escapeHtml(reqLang)}')" style="padding:0.32rem 0.75rem; font-size:0.82rem;">👁️ Preview Translated</button>
+                                <a href="${origUrl}" target="_blank" class="btn btn-secondary" style="padding:0.32rem 0.75rem; font-size:0.82rem;">📄 View Original</a>
+                            </div>
+                        </div>
+                    `;
+                } else if (status === 'queued' || status === 'processing') {
+                    hasActiveJobs = true;
+                    const pct = Number(pref.progress || 0);
+                    statusBlock = `
+                        <div style="background:var(--accent-amber-bg); border:1px solid var(--accent-amber-border); border-radius:0.45rem; padding:0.65rem 0.8rem; margin-top:0.55rem;">
+                            <div style="color:var(--accent-amber); font-weight:700; font-size:0.85rem;">⏳ Translating full document to ${escapeHtml(langName)} (${pct}%)...</div>
+                            <div class="progress-bar-container" style="margin-top:0.4rem;">
+                                <div class="progress-bar-fill" style="width:${Math.max(8, pct)}%;"></div>
+                            </div>
+                            <div style="margin-top:0.5rem;">
+                                <a href="${origUrl}" target="_blank" class="btn btn-secondary" style="padding:0.28rem 0.65rem; font-size:0.8rem;">📄 View Original Meanwhile</a>
+                            </div>
+                        </div>
+                    `;
+                } else if (status === 'failed') {
+                    statusBlock = `
+                        <div style="background:var(--accent-red-bg); border:1px solid var(--accent-red-border); border-radius:0.45rem; padding:0.65rem 0.8rem; margin-top:0.55rem;">
+                            <div style="color:var(--accent-red); font-weight:700; font-size:0.85rem;">⚠️ ${escapeHtml(langName)} translation failed: ${escapeHtml(pref.error_message || 'Provider error')}</div>
+                            <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.45rem;">
+                                <button type="button" class="btn btn-danger" onclick="retryStudentDocumentTranslation(${c.id}, '${escapeHtml(reqLang)}')" style="padding:0.28rem 0.7rem; font-size:0.8rem;">🔄 Retry Translation</button>
+                                <a href="${origUrl}" target="_blank" class="btn btn-secondary" style="padding:0.28rem 0.65rem; font-size:0.8rem;">📄 View Original</a>
+                            </div>
+                        </div>
+                    `;
+                } else if (status === 'unsupported_language') {
+                    statusBlock = `
+                        <div style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.45rem; padding:0.65rem 0.8rem; margin-top:0.55rem;">
+                            <div style="color:var(--text-muted); font-size:0.84rem;">ℹ️ ${escapeHtml(pref.error_message || 'Full document translation is not supported for this language.')}</div>
+                            <div style="margin-top:0.45rem;">
+                                <a href="${origUrl}" target="_blank" class="btn btn-secondary" style="padding:0.28rem 0.65rem; font-size:0.8rem;">📄 View / Download Original</a>
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    statusBlock = `
+                        <div style="margin-top:0.5rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
+                            <button type="button" class="btn btn-primary" onclick="retryStudentDocumentTranslation(${c.id}, '${escapeHtml(reqLang)}')" style="padding:0.3rem 0.7rem; font-size:0.82rem;">🌐 Generate ${escapeHtml(langName)} Copy</button>
+                            <a href="${origUrl}" target="_blank" class="btn btn-secondary" style="padding:0.3rem 0.7rem; font-size:0.82rem;">📄 View Original</a>
+                        </div>
+                    `;
+                }
+
+                return `
+                    <div class="timeline-item" style="background:#ffffff;">
+                        <div class="timeline-header">
+                            <span>📄 <strong>${escapeHtml(c.lesson_title)}</strong> <small style="color:var(--primary-color);">(${escapeHtml(c.module_name)} • ${escapeHtml(c.subject)})</small></span>
+                            <span class="badge badge-secondary">${escapeHtml(c.file_type.toUpperCase())}</span>
+                        </div>
+                        <div style="font-size:0.84rem; color:var(--text-muted);">Original File: <strong>${escapeHtml(c.file_name)}</strong> (${Math.max(1, Math.round((c.file_size || 0)/1024))} KB)</div>
+                        ${statusBlock}
                     </div>
-                    <div style="font-size:0.85rem; color:#e2e8f0;">${c.file_name}</div>
-                    <a href="${c.file_path}" target="_blank" class="btn btn-secondary" style="margin-top:0.4rem; padding:0.2rem 0.6rem; font-size:0.8rem;">📥 View / Download</a>
-                </div>
-            `).join('') || '<p style="color:#94a3b8;">No materials available.</p>';
+                `;
+            }).join('') || '<p style="color:#94a3b8;">No classroom materials available yet.</p>';
+
+            if (hasActiveJobs && isContentPanelOpen()) {
+                studentContentPollTimer = setTimeout(loadStudentContent, 2000);
+            }
         }
 
         // Voice Response Mode

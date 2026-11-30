@@ -41,3 +41,14 @@ pyttsx3>=2.90
 # Video file fallback (optional — used in video_inference.py fallback path)
 imageio>=2.30.0
 imageio-ffmpeg>=0.4.8
+
+# Document translation & OCR pipeline (SIGNBRIDGE Full Document Translation)
+PyMuPDF>=1.24.0,<1.26.0
+python-docx>=1.1.0
+python-pptx>=1.0.0
+fpdf2>=2.7.9
+uharfbuzz>=0.39.0
+fonttools>=4.34.0
+Pillow>=10.0.0,<13.5.0
+pytesseract>=0.3.10
+charset-normalizer>=2.0.0
