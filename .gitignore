@@ -33,6 +33,9 @@ test_deploy_env/
 !models/best_model_252.pth
 !models/label_mapping.json
 !models/preprocessing_config.json
+!models/word_static_landmark_model.pth
+!models/word_static_label_mapping.json
+!models/word_model_manifest.json
 
 # Block experimental and training-run models explicitly
 models/best_model.pth

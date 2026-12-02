@@ -65,6 +65,17 @@ from src.curriculum_assistant import generate_bilingual_lesson, list_curriculum_
 from src.worksheet_generator import generate_bilingual_worksheet, get_worksheet_by_id
 from src.flashcard_generator import generate_flashcards, get_available_flashcard_packs
 from src.ai_assistant import run_assistant
+from src.word_level_inference import WordLevelInferenceService
+from src.isl_learning_catalog import (
+    CATEGORIES as ISL_CATEGORIES,
+    ISL_VIDEOS_DIR,
+    build_default_lessons_catalog,
+    canonical_to_slug,
+    get_lesson_reference_images,
+    resolve_reference_image_path,
+    save_videos_manifest,
+)
+from urllib.parse import quote as url_quote
 
 # ---------------------------------------------------------------------------
 # Flask application setup
@@ -108,6 +119,34 @@ def get_doc_translation_service() -> DocumentTranslationService:
     doc_translation_service.upload_folder = os.path.abspath(app.config['UPLOAD_FOLDER'])
     doc_translation_service.socketio = socketio
     return doc_translation_service
+
+
+_word_engine = None
+_isl_seeded_dbs = set()
+
+
+def get_word_engine() -> WordLevelInferenceService:
+    """Returns the singleton isolated WordLevelInferenceService (separate from sentence model)."""
+    global _word_engine
+    if _word_engine is None:
+        _word_engine = WordLevelInferenceService()
+    return _word_engine
+
+
+def ensure_isl_lessons_seeded():
+    """Seeds/syncs canonical 114 ISL lessons into active db cleanly once per db instance."""
+    key = (id(db), getattr(db, 'db_path', None))
+    if key in _isl_seeded_dbs:
+        return
+    try:
+        lessons_seed = build_default_lessons_catalog()
+        db.sync_isl_lessons(lessons_seed)
+        _isl_seeded_dbs.add(key)
+    except Exception as exc:
+        logger.warning('Failed to seed ISL Learning Lab lessons: %s', exc)
+
+
+ensure_isl_lessons_seeded()
 
 # ---------------------------------------------------------------------------
 # Cache-control headers for all responses
@@ -1760,6 +1799,402 @@ def predict_endpoint():
         'model_loaded': result.get('model_loaded', 'best_model_252.pth'),
         'fps': result.get('fps', 0.0)
     })
+
+# =========================================================================
+# ISL LEARNING LAB ROUTES (Isolated Word-Level Engine & Lesson Progress)
+# =========================================================================
+ALLOWED_ISL_VIDEO_EXTENSIONS = {'mp4', 'webm', 'mov'}
+
+
+def _verify_isl_video_file_exists(video_path: str) -> bool:
+    if not video_path:
+        return False
+    fname = os.path.basename(video_path)
+    if not fname:
+        return False
+    root = os.path.realpath(ISL_VIDEOS_DIR)
+    cand = os.path.realpath(os.path.join(root, fname))
+    return cand.startswith(root + os.sep) and os.path.isfile(cand) and os.path.getsize(cand) > 0
+
+
+@app.route('/api/isl/model-status', methods=['GET'])
+def api_isl_model_status():
+    ensure_isl_lessons_seeded()
+    eng = get_word_engine()
+    lessons = db.get_isl_lessons(active_only=True)
+    status_payload = eng.get_status()
+    status_payload['categories'] = list(ISL_CATEGORIES)
+    status_payload['total_lessons'] = len(lessons)
+    status_payload['available_videos_count'] = sum(
+        1 for item in lessons if _verify_isl_video_file_exists(item.get('video_path', ''))
+    )
+    return jsonify({'status': 'success', **status_payload}), 200
+
+
+@app.route('/api/isl/lessons', methods=['GET'])
+def api_isl_lessons():
+    ensure_isl_lessons_seeded()
+    category = (request.args.get('category') or '').strip()
+    search = (request.args.get('search') or '').strip()
+    room_code = (request.args.get('room_code') or '').strip()
+    student_name = (request.args.get('student_name') or '').strip()
+    target_lang = normalize_lang(request.args.get('language') or 'en')
+    translate_list = str(request.args.get('translate_list', '')).strip().lower() in ('1', 'true', 'yes')
+
+    lessons = db.get_isl_lessons(category=category or None, search=search or None, active_only=True)
+    eng = get_word_engine()
+
+    progress_by_lesson = {}
+    if room_code and student_name and db.is_room_member(room_code, student_name):
+        progress = db.get_student_isl_progress(room_code, student_name)
+        progress_by_lesson = progress.get('by_lesson', {})
+
+    enriched = []
+    for item in lessons:
+        vid_ok = _verify_isl_video_file_exists(item.get('video_path', ''))
+        pinfo = progress_by_lesson.get(item['id'], {})
+        localized_word = item['display_word']
+        if translate_list and target_lang != 'en':
+            try:
+                localized_word = translate(item['display_word'], 'en', target_lang).get('translated_text', item['display_word'])
+            except Exception:
+                localized_word = item['display_word']
+
+        enriched.append({
+            **item,
+            'video_available': vid_ok,
+            'recognition_supported': eng.is_word_supported(item['canonical_label']),
+            'grading_available': eng.grading_enabled and eng.is_word_supported(item['canonical_label']),
+            'mastery_status': pinfo.get('mastery_status', 'Not started'),
+            'attempt_count': pinfo.get('attempt_count', 0),
+            'best_confidence': pinfo.get('best_confidence', 0.0),
+            'localized_word': localized_word,
+        })
+
+    return jsonify({
+        'status': 'success',
+        'categories': list(ISL_CATEGORIES),
+        'count': len(enriched),
+        'supported_vocabulary_count': len(eng.supported_vocabulary),
+        'lessons': enriched,
+    }), 200
+
+
+@app.route('/api/isl/lessons/<int:lesson_id>', methods=['GET'])
+def api_isl_lesson_detail(lesson_id):
+    ensure_isl_lessons_seeded()
+    lesson = db.get_isl_lesson_by_id(lesson_id)
+    if not lesson:
+        return jsonify({'error': 'ISL lesson not found', 'status': 'failed'}), 404
+
+    target_lang = normalize_lang(request.args.get('language') or 'en')
+    room_code = (request.args.get('room_code') or '').strip()
+    student_name = (request.args.get('student_name') or '').strip()
+
+    all_lessons = db.get_isl_lessons(active_only=True)
+    ordered_ids = [item['id'] for item in all_lessons]
+    prev_id = None
+    next_id = None
+    if lesson_id in ordered_ids:
+        pos = ordered_ids.index(lesson_id)
+        if pos > 0:
+            prev_id = ordered_ids[pos - 1]
+        if pos + 1 < len(ordered_ids):
+            next_id = ordered_ids[pos + 1]
+
+    eng = get_word_engine()
+    supported = eng.is_word_supported(lesson['canonical_label'])
+    vid_ok = _verify_isl_video_file_exists(lesson.get('video_path', ''))
+
+    localized_word = lesson['display_word']
+    localized_meaning = lesson['meaning']
+    if target_lang != 'en':
+        try:
+            localized_word = translate(lesson['display_word'], 'en', target_lang).get('translated_text', lesson['display_word'])
+            localized_meaning = translate(lesson['meaning'], 'en', target_lang).get('translated_text', lesson['meaning'])
+        except Exception:
+            pass
+
+    mastery_info = None
+    if room_code and student_name and db.is_room_member(room_code, student_name):
+        prog = db.get_student_isl_progress(room_code, student_name)
+        mastery_info = prog.get('by_lesson', {}).get(lesson_id)
+
+    ref_files = get_lesson_reference_images(lesson['canonical_label'], limit=4)
+    reference_images = [
+        f"/api/isl/lessons/{lesson_id}/reference/{url_quote(fname)}"
+        for fname in ref_files
+    ]
+
+    return jsonify({
+        'status': 'success',
+        'lesson': {
+            **lesson,
+            'video_available': vid_ok,
+            'video_placeholder_message': None if vid_ok else 'Demonstration video will be available soon.',
+            'reference_images': reference_images,
+            'reference_images_count': len(reference_images),
+            'recognition_supported': supported,
+            'grading_available': eng.grading_enabled and supported,
+            'localized_language': target_lang,
+            'localized_word': localized_word,
+            'localized_meaning': localized_meaning,
+            'prev_lesson_id': prev_id,
+            'next_lesson_id': next_id,
+            'mastery': mastery_info,
+        },
+        'model_status': eng.get_status(),
+    }), 200
+
+
+@app.route('/api/isl/lessons/<int:lesson_id>/reference/<path:filename>', methods=['GET'])
+def api_isl_lesson_reference_image(lesson_id, filename):
+    ensure_isl_lessons_seeded()
+    lesson = db.get_isl_lesson_by_id(lesson_id)
+    if not lesson:
+        return jsonify({'error': 'ISL lesson not found', 'status': 'failed'}), 404
+    disk_path = resolve_reference_image_path(lesson['canonical_label'], filename)
+    if not disk_path:
+        return jsonify({'error': 'Reference frame not found', 'status': 'failed'}), 404
+    return send_file(disk_path, conditional=True)
+
+
+@app.route('/api/isl/lessons/<int:lesson_id>/video', methods=['POST'])
+def api_isl_upload_lesson_video(lesson_id):
+    ensure_isl_lessons_seeded()
+    lesson = db.get_isl_lesson_by_id(lesson_id)
+    if not lesson:
+        return jsonify({'error': 'ISL lesson not found', 'status': 'failed'}), 404
+
+    room_code = (request.form.get('room_code') or '').strip()
+    teacher_name = (request.form.get('teacher_name') or '').strip()
+    if not room_code or not teacher_name:
+        return jsonify({'error': 'Teacher authentication (room_code and teacher_name) required', 'status': 'failed'}), 403
+
+    room = db.get_room(room_code)
+    if not room or room.get('teacher_name', '').strip().lower() != teacher_name.lower():
+        return jsonify({'error': 'Only the classroom teacher may upload approved ISL demonstration videos', 'status': 'failed'}), 403
+
+    if 'file' not in request.files:
+        return jsonify({'error': 'No video file uploaded', 'status': 'failed'}), 400
+
+    file = request.files['file']
+    if not file or not file.filename:
+        return jsonify({'error': 'Empty filename', 'status': 'failed'}), 400
+
+    ext = os.path.splitext(file.filename)[1].lower().lstrip('.')
+    if ext not in ALLOWED_ISL_VIDEO_EXTENSIONS:
+        return jsonify({
+            'error': f'Unsupported video format ".{ext}". Allowed: {", ".join(sorted(ALLOWED_ISL_VIDEO_EXTENSIONS))}',
+            'status': 'failed',
+        }), 400
+
+    file.seek(0, os.SEEK_END)
+    size = file.tell()
+    file.seek(0)
+    if size <= 0 or size > 16 * 1024 * 1024:
+        return jsonify({'error': 'Video file must be non-empty and under 16 MB', 'status': 'failed'}), 400
+
+    slug = lesson.get('word_slug') or canonical_to_slug(lesson['canonical_label'])
+    safe_name = f"{slug}.{ext}"
+    os.makedirs(ISL_VIDEOS_DIR, exist_ok=True)
+    root_real = os.path.realpath(ISL_VIDEOS_DIR)
+    dest_real = os.path.realpath(os.path.join(root_real, safe_name))
+    if not dest_real.startswith(root_real + os.sep):
+        return jsonify({'error': 'Invalid target video path', 'status': 'failed'}), 400
+
+    file.save(dest_real)
+    web_path = f"/static/isl_lessons/videos/{safe_name}"
+    updated = db.update_isl_lesson_video(
+        lesson_id=lesson_id,
+        video_path=web_path,
+        instructor_source=f"Instructor {room['teacher_name']}",
+        review_status='approved',
+    )
+    try:
+        save_videos_manifest(build_default_lessons_catalog())
+    except Exception as exc:
+        logger.warning('Failed to refresh ISL video manifest: %s', exc)
+
+    return jsonify({
+        'status': 'success',
+        'message': f'Approved demonstration video saved for {lesson["display_word"]}.',
+        'lesson': updated,
+    }), 200
+
+
+@app.route('/api/isl/practice/predict', methods=['POST'])
+def api_isl_practice_predict():
+    ensure_isl_lessons_seeded()
+    data = request.get_json(silent=True) or {}
+    sequence = data.get('sequence')
+    if sequence is None:
+        return jsonify({'error': 'Missing landmark sequence', 'status': 'failed'}), 400
+
+    mode = str(data.get('mode') or 'lesson').strip().lower()
+    if mode not in ('lesson', 'explore'):
+        return jsonify({'error': 'Invalid mode; expected "lesson" or "explore"', 'status': 'failed'}), 400
+
+    lesson_id = data.get('lesson_id')
+    target_label = (data.get('target_label') or '').strip()
+    lesson = None
+    if lesson_id is not None:
+        try:
+            lesson_id = int(lesson_id)
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Invalid lesson_id', 'status': 'failed'}), 400
+        lesson = db.get_isl_lesson_by_id(lesson_id)
+        if not lesson:
+            return jsonify({'error': 'ISL lesson not found', 'status': 'failed'}), 404
+        if not target_label:
+            target_label = lesson['canonical_label']
+    elif target_label:
+        lesson = db.get_isl_lesson_by_label(target_label)
+
+    eng = get_word_engine()
+    try:
+        if mode == 'explore':
+            result = eng.explore_sequence(sequence)
+            # Enrich top_predictions with lesson IDs so UI cards can jump directly to Lesson Practice
+            all_by_label = {item['canonical_label']: item for item in db.get_isl_lessons(active_only=True)}
+            enriched_top = []
+            for pred in result.get('top_predictions', []):
+                match = all_by_label.get(pred['word'])
+                enriched_top.append({
+                    **pred,
+                    'lesson_id': match['id'] if match else None,
+                    'display_word': match['display_word'] if match else pred['word'].replace('_', ' / '),
+                    'category': match['category'] if match else 'Other Vocabulary',
+                })
+            result['top_predictions'] = enriched_top
+        else:
+            if not target_label:
+                return jsonify({'error': 'Missing target_label or lesson_id for lesson mode', 'status': 'failed'}), 400
+            result = eng.predict_lesson_attempt(sequence, target_label=target_label)
+    except ValueError as val_err:
+        return jsonify({'error': str(val_err), 'status': 'failed'}), 400
+    except Exception as exc:
+        logger.error('Word-level inference failed: %s', exc, exc_info=True)
+        return jsonify({'error': 'Word-level recognition failed', 'status': 'failed'}), 500
+
+    record_attempt = bool(data.get('record_attempt', False))
+    room_code = (data.get('room_code') or '').strip()
+    student_name = (data.get('student_name') or '').strip()
+    result['attempt_recorded'] = False
+
+    if mode == 'lesson' and record_attempt and room_code and student_name and lesson:
+        if not db.is_room_member(room_code, student_name):
+            return jsonify({'error': 'Student is not an active member of this room', 'status': 'failed'}), 403
+        if result.get('grading_available'):
+            rec = db.record_isl_practice_attempt(
+                room_code=room_code,
+                student_name=student_name,
+                lesson_id=lesson['id'],
+                target_label=lesson['canonical_label'],
+                predicted_label=result.get('predicted_word') or result.get('raw_top1_word') or '',
+                confidence=result.get('confidence', 0.0),
+                result_status=result.get('outcome', 'uncertain'),
+            )
+            prog = db.get_student_isl_progress(room_code, student_name)
+            result['attempt_recorded'] = True
+            result['attempt'] = rec
+            result['lesson_progress'] = prog['by_lesson'].get(lesson['id'])
+
+    return jsonify(result), 200
+
+
+@app.route('/api/isl/practice/record', methods=['POST'])
+def api_isl_practice_record():
+    ensure_isl_lessons_seeded()
+    data = request.get_json(silent=True) or {}
+    room_code = (data.get('room_code') or '').strip()
+    student_name = (data.get('student_name') or '').strip()
+    lesson_id = data.get('lesson_id')
+    sequence = data.get('sequence')
+
+    if not room_code or not student_name or lesson_id is None:
+        return jsonify({'error': 'room_code, student_name, and lesson_id are required', 'status': 'failed'}), 400
+    if not db.is_room_member(room_code, student_name):
+        return jsonify({'error': 'Access denied: student is not a member of this classroom', 'status': 'failed'}), 403
+
+    try:
+        lesson_id = int(lesson_id)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Invalid lesson_id', 'status': 'failed'}), 400
+
+    lesson = db.get_isl_lesson_by_id(lesson_id)
+    if not lesson:
+        return jsonify({'error': 'ISL lesson not found', 'status': 'failed'}), 404
+
+    if sequence is None:
+        return jsonify({'error': 'Landmark sequence required for server-side verified grading', 'status': 'failed'}), 400
+
+    eng = get_word_engine()
+    try:
+        # Strictly evaluate server-side; never trust client confidence or pass/fail flags
+        eval_res = eng.predict_lesson_attempt(sequence, target_label=lesson['canonical_label'])
+    except ValueError as val_err:
+        return jsonify({'error': str(val_err), 'status': 'failed'}), 400
+
+    if not eval_res.get('grading_available'):
+        return jsonify({
+            'status': 'grading_unavailable',
+            'grading_available': False,
+            'message': eval_res.get('message'),
+        }), 422
+
+    rec = db.record_isl_practice_attempt(
+        room_code=room_code,
+        student_name=student_name,
+        lesson_id=lesson['id'],
+        target_label=lesson['canonical_label'],
+        predicted_label=eval_res.get('predicted_word') or eval_res.get('raw_top1_word') or '',
+        confidence=eval_res.get('confidence', 0.0),
+        result_status=eval_res.get('outcome', 'uncertain'),
+    )
+    prog = db.get_student_isl_progress(room_code, student_name)
+    return jsonify({
+        'status': 'success',
+        'evaluation': eval_res,
+        'attempt': rec,
+        'lesson_progress': prog['by_lesson'].get(lesson['id']),
+        'progress_summary': {
+            'total_available_signs': prog['total_available_signs'],
+            'signs_practiced': prog['signs_practiced'],
+            'signs_consistently_recognized': prog['signs_consistently_recognized'],
+            'signs_needing_revision': prog['signs_needing_revision'],
+        },
+    }), 201
+
+
+@app.route('/api/isl/progress/<room_code>/<student_name>', methods=['GET'])
+def api_isl_progress(room_code, student_name):
+    ensure_isl_lessons_seeded()
+    room = db.get_room(room_code)
+    if not room:
+        return jsonify({'error': 'Classroom not found', 'status': 'failed'}), 404
+    if not db.is_room_member(room_code, student_name):
+        return jsonify({'error': 'Access denied: student is not a member of this classroom', 'status': 'failed'}), 403
+    prog = db.get_student_isl_progress(room_code, student_name)
+    return jsonify({'status': 'success', **prog}), 200
+
+
+@app.route('/api/isl/recommendations/<room_code>/<student_name>', methods=['GET'])
+def api_isl_recommendations(room_code, student_name):
+    ensure_isl_lessons_seeded()
+    room = db.get_room(room_code)
+    if not room:
+        return jsonify({'error': 'Classroom not found', 'status': 'failed'}), 404
+    if not db.is_room_member(room_code, student_name):
+        return jsonify({'error': 'Access denied: student is not a member of this classroom', 'status': 'failed'}), 403
+    eng = get_word_engine()
+    recs = db.get_student_isl_recommendations(
+        room_code,
+        student_name,
+        supported_labels=eng.supported_vocabulary,
+    )
+    return jsonify({'status': 'success', **recs}), 200
+
 
 # =========================================================================
 # APPLICATION ENTRY POINT
