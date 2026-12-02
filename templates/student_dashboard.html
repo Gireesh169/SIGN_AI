@@ -245,6 +245,7 @@
             <button id="btn-mode-text" class="btn btn-secondary" onclick="setResponseMode('text')">⌨ Text Mode</button>
             <button id="btn-mode-quiz" class="btn btn-secondary" onclick="setResponseMode('quiz')">📝 Classroom Quiz</button>
             <button id="btn-mode-content" class="btn btn-secondary" onclick="setResponseMode('content')">📁 Class Materials</button>
+            <button id="btn-mode-learn" class="btn btn-secondary" onclick="setResponseMode('learn')">🤟 Learn Indian Sign Language</button>
         </div>
 
         <!-- VOICE RESPONSE PANEL -->
@@ -377,6 +378,210 @@
                 <div id="studentDocPreviewBody" style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.5rem; padding:0.9rem; max-height:60vh; overflow-y:auto; white-space:pre-wrap; font-size:0.92rem; line-height:1.5;"></div>
                 <div style="margin-top:0.9rem; display:flex; justify-content:flex-end; gap:0.6rem;">
                     <a id="studentDocPreviewDownloadBtn" href="#" class="btn btn-primary" target="_blank">📥 Download Complete Translated File</a>
+                </div>
+            </div>
+        </div>
+
+        <!-- ISL LEARNING LAB PANEL -->
+        <div id="isl-learn-panel" class="glass-card" style="padding: 1.5rem; margin-bottom: 1.5rem; display: none;">
+            <!-- VIEW 1: LEARNING HOME -->
+            <div id="isl-home-view">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.8rem; margin-bottom:1rem;">
+                    <div>
+                        <h3 style="color: var(--primary-color); margin:0;">🤟 ISL Learning Lab</h3>
+                        <p style="margin:0.2rem 0 0 0; font-size:0.86rem; color:var(--text-muted);">
+                            Practice canonical Indian Sign Language vocabulary with honest AI recognition feedback and personal mastery tracking.
+                        </p>
+                    </div>
+                    <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+                        <span id="isl-model-status-pill" class="badge badge-secondary">Checking word model...</span>
+                        <button type="button" class="btn btn-primary" onclick="openIslExploreView()">🧭 Explore My Signs</button>
+                    </div>
+                </div>
+
+                <div id="isl-model-notice" style="background:#fffbeb; border:1px solid #fcd34d; color:#92400e; padding:0.75rem 1rem; border-radius:0.5rem; font-size:0.83rem; margin-bottom:1rem;">
+                    Loading model capabilities and verified vocabulary scope...
+                </div>
+
+                <!-- PROGRESS SUMMARY CARDS -->
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:0.75rem; margin-bottom:1.1rem;">
+                    <div style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.6rem; padding:0.8rem;">
+                        <div style="font-size:0.74rem; color:var(--text-muted); font-weight:700;">AVAILABLE SIGNS</div>
+                        <div id="isl-stat-total" style="font-size:1.45rem; font-weight:800; color:var(--text-main);">0</div>
+                    </div>
+                    <div style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.6rem; padding:0.8rem;">
+                        <div style="font-size:0.74rem; color:var(--text-muted); font-weight:700;">SIGNS PRACTICED</div>
+                        <div id="isl-stat-practiced" style="font-size:1.45rem; font-weight:800; color:var(--primary-color);">0</div>
+                    </div>
+                    <div style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.6rem; padding:0.8rem;">
+                        <div style="font-size:0.74rem; color:var(--text-muted); font-weight:700;">CONSISTENTLY RECOGNIZED</div>
+                        <div id="isl-stat-mastered" style="font-size:1.45rem; font-weight:800; color:var(--accent-green);">0</div>
+                    </div>
+                    <div style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.6rem; padding:0.8rem;">
+                        <div style="font-size:0.74rem; color:var(--text-muted); font-weight:700;">NEEDS REVISION</div>
+                        <div id="isl-stat-revision" style="font-size:1.45rem; font-weight:800; color:var(--accent-amber);">0</div>
+                    </div>
+                </div>
+
+                <!-- RECOMMENDATIONS -->
+                <div id="isl-recommendations-box" style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.6rem; padding:0.85rem; margin-bottom:1.1rem;">
+                    <div style="font-size:0.8rem; font-weight:700; color:var(--text-muted); margin-bottom:0.5rem;">📌 RECOMMENDED NEXT STEPS</div>
+                    <div id="isl-recommendations-list" style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+                        <span style="font-size:0.84rem; color:var(--text-muted);">Loading recommendations...</span>
+                    </div>
+                </div>
+
+                <!-- SEARCH & CATEGORY FILTERS -->
+                <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center; margin-bottom:0.75rem;">
+                    <input type="text" id="isl-search-input" class="form-control" placeholder="Search ISL words (e.g., Help, Water, Food, Angry)..." oninput="renderIslLessonsGrid()" style="flex:1; min-width:220px; background:#ffffff; color:var(--text-main);">
+                    <label style="font-size:0.83rem; font-weight:600; color:var(--text-main); display:flex; align-items:center; gap:0.35rem; cursor:pointer;">
+                        <input type="checkbox" id="isl-only-supported-chk" onchange="renderIslLessonsGrid()"> Show AI-graded words only
+                    </label>
+                </div>
+                <div id="isl-category-pills" style="display:flex; gap:0.45rem; flex-wrap:wrap; margin-bottom:1rem;"></div>
+
+                <!-- VOCABULARY GRID -->
+                <div id="isl-lessons-grid" style="display:grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap:0.8rem; max-height:430px; overflow-y:auto; padding-right:0.25rem;"></div>
+
+                <!-- RECENT ATTEMPTS -->
+                <div style="margin-top:1.1rem; padding-top:0.9rem; border-top:1px solid var(--border-color);">
+                    <div style="font-size:0.8rem; font-weight:700; color:var(--text-muted); margin-bottom:0.45rem;">🕒 RECENT PRACTICE ATTEMPTS</div>
+                    <div id="isl-recent-attempts" style="display:flex; flex-direction:column; gap:0.35rem; font-size:0.83rem; color:var(--text-muted);">
+                        No practice attempts recorded yet.
+                    </div>
+                </div>
+            </div>
+
+            <!-- VIEW 2: INDIVIDUAL LESSON & WEBCAM PRACTICE -->
+            <div id="isl-lesson-view" style="display:none;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem; margin-bottom:1rem; padding-bottom:0.75rem; border-bottom:1px solid var(--border-color);">
+                    <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-secondary" onclick="openIslLearningHome()" style="padding:0.35rem 0.75rem; font-size:0.84rem;">← Back to Lessons</button>
+                        <button type="button" id="isl-prev-lesson-btn" class="btn btn-secondary" onclick="navigateIslLesson('prev')" style="padding:0.35rem 0.75rem; font-size:0.84rem;">◀ Previous Lesson</button>
+                        <button type="button" id="isl-next-lesson-btn" class="btn btn-secondary" onclick="navigateIslLesson('next')" style="padding:0.35rem 0.75rem; font-size:0.84rem;">Next Lesson ▶</button>
+                    </div>
+                    <span id="isl-lesson-mastery-badge" class="badge badge-secondary">Not started</span>
+                </div>
+
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:1.25rem;">
+                    <!-- LEFT COLUMN: DEMONSTRATION VIDEO + WORD EXPLANATION -->
+                    <div style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.75rem; padding:1rem;">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem; margin-bottom:0.6rem;">
+                            <div>
+                                <div id="isl-lesson-category" style="font-size:0.76rem; font-weight:700; color:var(--primary-color); text-transform:uppercase;">Category</div>
+                                <h2 id="isl-lesson-word" style="margin:0.15rem 0 0 0; color:var(--text-main);">Sign Word</h2>
+                            </div>
+                            <span id="isl-lesson-grading-badge" class="badge badge-secondary">Checking...</span>
+                        </div>
+
+                        <div id="isl-video-container" style="margin-bottom:0.75rem;">
+                            <video id="islDemoVideo" controls playsinline style="display:none; width:100%; max-height:280px; border-radius:0.55rem; background:#0f172a;"></video>
+                            <div id="islVideoPlaceholder" style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:200px; background:#0f172a; color:#cbd5e1; border-radius:0.55rem; padding:0.85rem; text-align:center;">
+                                <div id="islRefGallery" style="display:none; width:100%; margin-bottom:0.65rem;">
+                                    <div style="position:relative; width:100%; max-height:225px; overflow:hidden; border-radius:0.45rem; background:#1e293b;">
+                                        <img id="islRefPhoto" src="" alt="ISL sign reference frame" style="width:100%; max-height:225px; object-fit:contain; display:block;">
+                                    </div>
+                                    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.45rem; font-size:0.78rem;">
+                                        <button type="button" class="btn btn-secondary" onclick="stepIslRefImage(-1)" style="padding:0.2rem 0.55rem; font-size:0.75rem;">◀ Prev Photo</button>
+                                        <span id="islRefCounter" style="color:#e2e8f0; font-weight:600;">Reference Photo 1 / 1 (ISL Corpus)</span>
+                                        <button type="button" class="btn btn-secondary" onclick="stepIslRefImage(1)" style="padding:0.2rem 0.55rem; font-size:0.75rem;">Next Photo ▶</button>
+                                    </div>
+                                </div>
+                                <div id="islNoVideoCaption" style="display:flex; flex-direction:column; align-items:center; gap:0.2rem;">
+                                    <strong style="color:#ffffff; font-size:0.86rem;">🎬 Demonstration video will be available soon.</strong>
+                                    <span id="islNoVideoSubcaption" style="font-size:0.76rem; color:#94a3b8;">Only instructor-verified ISL recordings are displayed here.</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="isl-video-controls-bar" style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-bottom:0.85rem;">
+                            <button type="button" class="btn btn-secondary" onclick="toggleIslDemoPlay()" style="padding:0.3rem 0.65rem; font-size:0.8rem;">⏯ Play/Pause</button>
+                            <button type="button" class="btn btn-secondary" onclick="replayIslDemoVideo()" style="padding:0.3rem 0.65rem; font-size:0.8rem;">🔁 Replay</button>
+                            <button type="button" class="btn btn-secondary" onclick="setIslDemoSpeed(0.5)" style="padding:0.3rem 0.65rem; font-size:0.8rem;">🐢 0.5x Slow</button>
+                            <button type="button" class="btn btn-secondary" onclick="setIslDemoSpeed(1.0)" style="padding:0.3rem 0.65rem; font-size:0.8rem;">⚡ 1.0x Normal</button>
+                            <button type="button" class="btn btn-secondary" onclick="fullscreenIslDemoVideo()" style="padding:0.3rem 0.65rem; font-size:0.8rem;">⛶ Fullscreen</button>
+                        </div>
+
+                        <div style="font-size:0.88rem; line-height:1.5; color:var(--text-main);">
+                            <div style="margin-bottom:0.45rem;"><strong>Meaning:</strong> <span id="isl-lesson-meaning">--</span></div>
+                            <div id="isl-lesson-localized-row" style="margin-bottom:0.45rem; color:var(--primary-color); display:none;">
+                                <strong>Localized Meaning:</strong> <span id="isl-lesson-localized-meaning"></span>
+                            </div>
+                            <div style="margin-bottom:0.45rem;"><strong>Explanation:</strong> <span id="isl-lesson-explanation">--</span></div>
+                            <div style="font-size:0.82rem; color:var(--text-muted);"><strong>Tips:</strong> <span id="isl-lesson-tips">--</span></div>
+                        </div>
+                    </div>
+
+                    <!-- RIGHT COLUMN: WEBCAM PRACTICE -->
+                    <div style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.75rem; padding:1rem;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                            <strong style="color:var(--text-main);">📹 Webcam Sign Practice</strong>
+                            <span id="isl-learn-frames" style="font-size:0.8rem; color:var(--text-muted);">0 / 30 frames</span>
+                        </div>
+
+                        <div id="isl-learn-unsupported-banner" style="display:none; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; padding:0.7rem; border-radius:0.5rem; font-size:0.82rem; margin-bottom:0.65rem;"></div>
+
+                        <div class="cam-wrapper" style="min-height:240px; max-height:300px; margin-bottom:0.65rem;">
+                            <video id="islLearnWebcam" autoplay playsinline muted></video>
+                            <canvas id="islLearnOutputCanvas"></canvas>
+                            <div class="cam-placeholder" id="islLearnCamPlaceholder">
+                                <span style="font-size: 2.2rem;">📷</span>
+                                <span>Practice camera is off</span>
+                                <span style="font-size:0.78rem;">Click <strong>Start Practice</strong> to begin</span>
+                            </div>
+                        </div>
+
+                        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.75rem;">
+                            <button type="button" id="btnIslStartPractice" class="btn btn-primary" onclick="startIslPracticeCamera('learn')">▶ Start Practice</button>
+                            <button type="button" id="btnIslStopPractice" class="btn btn-secondary" onclick="stopIslPracticeCamera()" disabled>⏹ Stop Practice</button>
+                            <span id="isl-learn-state-badge" class="badge badge-secondary" style="align-self:center;">STATE: WAITING</span>
+                        </div>
+
+                        <div id="isl-practice-feedback-card" style="background:#ffffff; border:1px solid var(--border-color); border-radius:0.55rem; padding:0.8rem; font-size:0.87rem;">
+                            <div id="isl-practice-outcome-msg" style="font-weight:700; color:var(--text-main);">Click "Start Practice" and perform the sign steadily in view of the camera.</div>
+                            <div id="isl-practice-guidance" style="margin-top:0.35rem; font-size:0.82rem; color:var(--text-muted);"></div>
+                            <div id="isl-learn-top3" style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-top:0.5rem;"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VIEW 3: EXPLORE MY SIGNS -->
+            <div id="isl-explore-view" style="display:none;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem; margin-bottom:1rem; padding-bottom:0.75rem; border-bottom:1px solid var(--border-color);">
+                    <div>
+                        <button type="button" class="btn btn-secondary" onclick="openIslLearningHome()" style="padding:0.35rem 0.75rem; font-size:0.84rem; margin-bottom:0.4rem;">← Back to Learning Home</button>
+                        <h3 style="margin:0; color:var(--primary-color);">🧭 Explore My Signs</h3>
+                        <p style="margin:0.2rem 0 0 0; font-size:0.84rem; color:var(--text-muted);">Perform a supported sign to see top-3 matching words and jump directly into practice.</p>
+                    </div>
+                    <span id="isl-explore-frames" style="font-size:0.84rem; color:var(--text-muted);">0 / 30 frames</span>
+                </div>
+
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap:1.25rem;">
+                    <div>
+                        <div class="cam-wrapper" style="min-height:250px; max-height:310px; margin-bottom:0.65rem;">
+                            <video id="islExploreWebcam" autoplay playsinline muted></video>
+                            <canvas id="islExploreOutputCanvas"></canvas>
+                            <div class="cam-placeholder" id="islExploreCamPlaceholder">
+                                <span style="font-size: 2.2rem;">📷</span>
+                                <span>Explore camera is off</span>
+                                <span style="font-size:0.78rem;">Click <strong>Start Explore Camera</strong> to begin</span>
+                            </div>
+                        </div>
+                        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+                            <button type="button" id="btnIslStartExplore" class="btn btn-primary" onclick="startIslPracticeCamera('explore')">▶ Start Explore Camera</button>
+                            <button type="button" id="btnIslStopExplore" class="btn btn-secondary" onclick="stopIslPracticeCamera()" disabled>⏹ Stop Explore Camera</button>
+                            <span id="isl-explore-state-badge" class="badge badge-secondary" style="align-self:center;">STATE: WAITING</span>
+                        </div>
+                    </div>
+
+                    <div style="background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.75rem; padding:1rem;">
+                        <strong style="color:var(--text-main);">Top-3 Word Discovery Matches</strong>
+                        <p id="isl-explore-message" style="font-size:0.85rem; color:var(--text-muted); margin:0.35rem 0 0.75rem 0;">
+                            Start the camera and sign one of the supported words to explore top matches.
+                        </p>
+                        <div id="isl-explore-top3" style="display:flex; flex-direction:column; gap:0.55rem;"></div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -680,6 +885,9 @@
             if (isContentPanelOpen()) {
                 tasks.push(loadStudentContent());
             }
+            if (isIslLessonViewOpen() && activeIslLessonId) {
+                tasks.push(refreshIslLessonLocalization(activeIslLessonId));
+            }
             await Promise.allSettled(tasks);
         }
 
@@ -795,7 +1003,7 @@
             }
         }
 
-        let activeSignTarget = 'main'; // 'main' or 'quiz'
+        let activeSignTarget = 'main'; // 'main', 'quiz', 'learn', or 'explore'
         let activeQuizSignQuestionId = null;
         let lastQuizPredictedSign = '';
         let lastQuizSignConfidence = 0;
@@ -807,6 +1015,18 @@
                     canvas: document.getElementById('quizOutputCanvas')
                 };
             }
+            if (activeSignTarget === 'learn') {
+                return {
+                    video: document.getElementById('islLearnWebcam'),
+                    canvas: document.getElementById('islLearnOutputCanvas')
+                };
+            }
+            if (activeSignTarget === 'explore') {
+                return {
+                    video: document.getElementById('islExploreWebcam'),
+                    canvas: document.getElementById('islExploreOutputCanvas')
+                };
+            }
             return {
                 video: document.getElementById('webcam'),
                 canvas: document.getElementById('output_canvas')
@@ -815,6 +1035,7 @@
 
         async function startCamera() {
             stopQuizSignCamera();
+            stopIslPracticeCamera();
             activeSignTarget = 'main';
             initMediaPipe();
             try {
@@ -849,6 +1070,8 @@
                 webcamStream.getTracks().forEach(t => t.stop());
                 webcamStream = null;
             }
+            const mainVid = document.getElementById('webcam');
+            if (mainVid) mainVid.srcObject = null;
             landmarkBuffer = [];
 
             const canvasEl = document.getElementById('output_canvas');
@@ -940,6 +1163,33 @@
         }
 
         function setRecognitionState(state, bufLen=0, predText="", confidence=0) {
+            if (activeSignTarget === 'learn' || activeSignTarget === 'explore') {
+                const isExplore = activeSignTarget === 'explore';
+                const sBadge = document.getElementById(isExplore ? 'isl-explore-state-badge' : 'isl-learn-state-badge');
+                const sFrames = document.getElementById(isExplore ? 'isl-explore-frames' : 'isl-learn-frames');
+                if (sFrames) sFrames.textContent = `${bufLen} / 30 frames`;
+                if (!sBadge) return;
+                if (state === 'WAITING') {
+                    sBadge.className = 'badge badge-secondary';
+                    sBadge.textContent = 'STATE: WAITING';
+                } else if (state === 'CAPTURING') {
+                    sBadge.className = 'badge badge-warning';
+                    sBadge.textContent = `CAPTURING (${bufLen}/30)`;
+                } else if (state === 'PROCESSING') {
+                    sBadge.className = 'badge badge-success';
+                    sBadge.textContent = 'ANALYZING...';
+                } else if (state === 'PREDICTED') {
+                    sBadge.className = 'badge badge-success';
+                    sBadge.textContent = `RECOGNIZED (${confidence}%)`;
+                } else if (state === 'LOW_CONFIDENCE') {
+                    sBadge.className = 'badge badge-warning';
+                    sBadge.textContent = predText ? `${predText} (${confidence}%)` : 'UNCERTAIN';
+                } else if (state === 'ERROR') {
+                    sBadge.className = 'badge badge-danger';
+                    sBadge.textContent = 'STATE: ERROR';
+                }
+                return;
+            }
             if (activeSignTarget === 'quiz') {
                 const qBadge = document.getElementById('quiz-sign-state-badge');
                 const qDetected = document.getElementById('quiz-sign-detected');
@@ -1024,19 +1274,45 @@
         async function sendInferenceRequest(sequence30x126) {
             if (isInferencing) return;
             isInferencing = true;
+            const requestTarget = activeSignTarget;
 
             try {
-                const res = await fetch('/predict_sequence', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ sequence: sequence30x126 })
-                });
-
-                if (res.ok) {
+                if (requestTarget === 'learn' || requestTarget === 'explore') {
+                    const payload = requestTarget === 'explore'
+                        ? { sequence: sequence30x126, mode: 'explore' }
+                        : {
+                            sequence: sequence30x126,
+                            mode: 'lesson',
+                            lesson_id: activeIslLessonId,
+                            target_label: activeIslLesson ? activeIslLesson.canonical_label : '',
+                            room_code: ROOM_CODE,
+                            student_name: STUDENT_NAME,
+                            record_attempt: true
+                        };
+                    const res = await fetch('/api/isl/practice/predict', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify(payload)
+                    });
                     const data = await res.json();
-                    handlePredictionResult(data);
+                    if (res.ok) {
+                        handleIslPredictionResult(data, requestTarget);
+                    } else {
+                        setRecognitionState('ERROR');
+                    }
                 } else {
-                    setRecognitionState('ERROR');
+                    const res = await fetch('/predict_sequence', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({ sequence: sequence30x126 })
+                    });
+
+                    if (res.ok) {
+                        const data = await res.json();
+                        handlePredictionResult(data);
+                    } else {
+                        setRecognitionState('ERROR');
+                    }
                 }
             } catch (err) {
                 console.warn("Inference fetch error:", err);
@@ -1274,14 +1550,18 @@
                 stopQuizSignCamera();
                 stopQuizTimer();
             }
+            if (mode !== 'learn') {
+                stopIslPracticeCamera();
+            }
 
-            document.querySelectorAll('#voice-response-panel, #text-response-panel, #sign-panel, #quiz-panel, #content-panel').forEach(p => p.style.display = 'none');
+            document.querySelectorAll('#voice-response-panel, #text-response-panel, #sign-panel, #quiz-panel, #content-panel, #isl-learn-panel').forEach(p => p.style.display = 'none');
             const modeBtns = {
                 'sign': 'btn-mode-sign',
                 'speech': 'btn-mode-speech',
                 'text': 'btn-mode-text',
                 'quiz': 'btn-mode-quiz',
-                'content': 'btn-mode-content'
+                'content': 'btn-mode-content',
+                'learn': 'btn-mode-learn'
             };
             Object.entries(modeBtns).forEach(([m, btnId]) => {
                 const btn = document.getElementById(btnId);
@@ -1293,6 +1573,7 @@
             if (mode === 'text') document.getElementById('text-response-panel').style.display = 'block';
             if (mode === 'quiz') { document.getElementById('quiz-panel').style.display = 'block'; backToQuizList(); }
             if (mode === 'content') { document.getElementById('content-panel').style.display = 'block'; loadStudentContent(); }
+            if (mode === 'learn') { document.getElementById('isl-learn-panel').style.display = 'block'; openIslLearningHome(); }
         }
 
         function toggleHighContrast() { document.body.classList.toggle('high-contrast'); }
@@ -1595,6 +1876,7 @@
         }
 
         async function startQuizSignCamera(questionId, questionNumber) {
+            stopIslPracticeCamera();
             if (isCameraRunning) {
                 if (activeSignTarget === 'main') stopCamera();
                 else stopQuizSignCamera();
@@ -1648,6 +1930,8 @@
                     webcamStream.getTracks().forEach(t => t.stop());
                     webcamStream = null;
                 }
+                const qVid = document.getElementById('quizWebcam');
+                if (qVid) qVid.srcObject = null;
                 landmarkBuffer = [];
                 const canvasEl = document.getElementById('quizOutputCanvas');
                 if (canvasEl) {
@@ -2010,6 +2294,498 @@
 
             if (hasActiveJobs && isContentPanelOpen()) {
                 studentContentPollTimer = setTimeout(loadStudentContent, 2000);
+            }
+        }
+
+        // =========================================================================
+        // ISL LEARNING LAB CONTROLLER
+        // =========================================================================
+        let islAllLessons = [];
+        let islCategories = ['All'];
+        let islSelectedCategory = 'All';
+        let activeIslLessonId = null;
+        let activeIslLesson = null;
+        let islPrevLessonId = null;
+        let islNextLessonId = null;
+        let islRefImages = [];
+        let islRefIdx = 0;
+
+        function renderIslRefGallery() {
+            const gallery = document.getElementById('islRefGallery');
+            const photoEl = document.getElementById('islRefPhoto');
+            const counterEl = document.getElementById('islRefCounter');
+            const subCap = document.getElementById('islNoVideoSubcaption');
+            if (!gallery || !photoEl || !counterEl) return;
+            if (!islRefImages || islRefImages.length === 0) {
+                gallery.style.display = 'none';
+                if (subCap) subCap.textContent = 'Only instructor-verified ISL recordings are displayed here.';
+                return;
+            }
+            gallery.style.display = 'block';
+            const safeIdx = ((islRefIdx % islRefImages.length) + islRefImages.length) % islRefImages.length;
+            islRefIdx = safeIdx;
+            photoEl.src = islRefImages[safeIdx];
+            counterEl.textContent = `Corpus Reference ${safeIdx + 1} / ${islRefImages.length}`;
+            if (subCap) subCap.textContent = 'Showing verified ISL CSLRT still sign photos above until an instructor video is uploaded.';
+        }
+
+        function stepIslRefImage(delta) {
+            if (!islRefImages || islRefImages.length === 0) return;
+            islRefIdx = (islRefIdx + delta + islRefImages.length) % islRefImages.length;
+            renderIslRefGallery();
+        }
+
+        async function refreshIslLessonLocalization(lessonId) {
+            if (!lessonId) return;
+            try {
+                const res = await fetch(`/api/isl/lessons/${lessonId}?language=${encodeURIComponent(selectedLanguage)}&room_code=${encodeURIComponent(ROOM_CODE)}&student_name=${encodeURIComponent(STUDENT_NAME)}`);
+                if (!res.ok) return;
+                const data = await res.json();
+                const lesson = data.lesson;
+                const locRow = document.getElementById('isl-lesson-localized-row');
+                if (lesson.localized_language && lesson.localized_language !== 'en' && lesson.localized_meaning) {
+                    locRow.style.display = 'block';
+                    document.getElementById('isl-lesson-localized-meaning').textContent = `${lesson.localized_word} — ${lesson.localized_meaning}`;
+                } else {
+                    locRow.style.display = 'none';
+                }
+            } catch (_) {}
+        }
+
+        function isIslLessonViewOpen() {
+            const panel = document.getElementById('isl-learn-panel');
+            const view = document.getElementById('isl-lesson-view');
+            return Boolean(panel && panel.style.display !== 'none' && view && view.style.display !== 'none');
+        }
+
+        function switchIslSubview(viewName) {
+            stopIslPracticeCamera();
+            document.getElementById('isl-home-view').style.display = (viewName === 'home') ? 'block' : 'none';
+            document.getElementById('isl-lesson-view').style.display = (viewName === 'lesson') ? 'block' : 'none';
+            document.getElementById('isl-explore-view').style.display = (viewName === 'explore') ? 'block' : 'none';
+        }
+
+        async function openIslLearningHome() {
+            switchIslSubview('home');
+            await Promise.allSettled([
+                loadIslModelStatus(),
+                loadIslCatalogAndProgress(),
+                loadIslRecommendations(),
+            ]);
+        }
+
+        async function loadIslModelStatus() {
+            try {
+                const res = await fetch('/api/isl/model-status');
+                const data = await res.json();
+                const pill = document.getElementById('isl-model-status-pill');
+                const notice = document.getElementById('isl-model-notice');
+                if (data.model_available) {
+                    pill.className = 'badge badge-success';
+                    pill.textContent = `Word AI: ${data.supported_count} Verified Signs Active`;
+                } else {
+                    pill.className = 'badge badge-warning';
+                    pill.textContent = 'Word AI: Study Mode Only';
+                }
+                const lims = Array.isArray(data.limitations) ? data.limitations : [];
+                notice.innerHTML = `<strong>Honest Scope:</strong> ${escapeHtml(lims.join(' ')) || 'Automated grading is enabled strictly for verified vocabulary words with sufficient training samples.'}`;
+                if (Array.isArray(data.categories)) {
+                    islCategories = ['All', ...data.categories];
+                    renderIslCategoryPills();
+                }
+            } catch (err) {
+                console.warn('Could not load ISL model status:', err);
+            }
+        }
+
+        function renderIslCategoryPills() {
+            const wrap = document.getElementById('isl-category-pills');
+            if (!wrap) return;
+            wrap.innerHTML = islCategories.map(cat => `
+                <button type="button" class="btn ${islSelectedCategory === cat ? 'btn-primary' : 'btn-secondary'}" style="padding:0.28rem 0.7rem; font-size:0.8rem;" onclick="selectIslCategory('${escapeHtml(cat)}')">
+                    ${escapeHtml(cat)}
+                </button>
+            `).join('');
+        }
+
+        function selectIslCategory(cat) {
+            islSelectedCategory = cat;
+            renderIslCategoryPills();
+            renderIslLessonsGrid();
+        }
+
+        async function loadIslCatalogAndProgress() {
+            try {
+                const [lessonsRes, progRes] = await Promise.all([
+                    fetch(`/api/isl/lessons?room_code=${encodeURIComponent(ROOM_CODE)}&student_name=${encodeURIComponent(STUDENT_NAME)}`),
+                    fetch(`/api/isl/progress/${encodeURIComponent(ROOM_CODE)}/${encodeURIComponent(STUDENT_NAME)}`),
+                ]);
+
+                if (lessonsRes.ok) {
+                    const lData = await lessonsRes.json();
+                    islAllLessons = lData.lessons || [];
+                    if (Array.isArray(lData.categories)) {
+                        islCategories = ['All', ...lData.categories];
+                        renderIslCategoryPills();
+                    }
+                    renderIslLessonsGrid();
+                }
+
+                if (progRes.ok) {
+                    const pData = await progRes.json();
+                    document.getElementById('isl-stat-total').textContent = pData.total_available_signs ?? islAllLessons.length;
+                    document.getElementById('isl-stat-practiced').textContent = pData.signs_practiced ?? 0;
+                    document.getElementById('isl-stat-mastered').textContent = pData.signs_consistently_recognized ?? 0;
+                    document.getElementById('isl-stat-revision').textContent = pData.signs_needing_revision ?? 0;
+
+                    const recentEl = document.getElementById('isl-recent-attempts');
+                    const attempts = pData.recent_attempts || [];
+                    if (attempts.length === 0) {
+                        recentEl.textContent = 'No verified practice attempts recorded yet.';
+                    } else {
+                        recentEl.innerHTML = attempts.slice(0, 8).map(a => `
+                            <div style="display:flex; justify-content:space-between; background:var(--bg-dark); padding:0.4rem 0.65rem; border-radius:0.4rem; border:1px solid var(--border-color);">
+                                <span><strong>${escapeHtml(a.display_word)}</strong> — <span style="color:${a.result_status === 'correct' ? 'var(--accent-green)' : 'var(--accent-amber)'};">${escapeHtml(a.result_status)}</span> (${Math.round(a.confidence || 0)}%)</span>
+                                <span>${escapeHtml(a.practiced_at || '')}</span>
+                            </div>
+                        `).join('');
+                    }
+                }
+            } catch (err) {
+                console.warn('Failed to load ISL lessons/progress:', err);
+            }
+        }
+
+        async function loadIslRecommendations() {
+            const box = document.getElementById('isl-recommendations-list');
+            if (!box) return;
+            try {
+                const res = await fetch(`/api/isl/recommendations/${encodeURIComponent(ROOM_CODE)}/${encodeURIComponent(STUDENT_NAME)}`);
+                if (!res.ok) return;
+                const data = await res.json();
+                const items = [
+                    ...(data.retry_difficult || []).map(x => ({ ...x, tag: 'Retry Difficult' })),
+                    ...(data.practice_recent || []).map(x => ({ ...x, tag: 'Continue' })),
+                    ...(data.continue_category || []).map(x => ({ ...x, tag: x.recognition_supported ? 'AI Ready' : 'Study' })),
+                ].slice(0, 6);
+
+                if (items.length === 0) {
+                    box.innerHTML = '<span style="font-size:0.84rem; color:var(--text-muted);">Choose any vocabulary sign below to begin learning.</span>';
+                    return;
+                }
+                box.innerHTML = items.map(item => `
+                    <button type="button" class="btn btn-secondary" style="padding:0.3rem 0.65rem; font-size:0.8rem;" onclick="openIslLessonDetail(${item.lesson_id})">
+                        <strong>${escapeHtml(item.display_word)}</strong> <small>(${escapeHtml(item.tag)})</small>
+                    </button>
+                `).join('');
+            } catch (_) {
+                box.innerHTML = '<span style="font-size:0.84rem; color:var(--text-muted);">Recommendations unavailable right now.</span>';
+            }
+        }
+
+        function masteryBadgeClass(status) {
+            if (status === 'Consistently recognized') return 'badge-success';
+            if (status === 'Needs revision') return 'badge-danger';
+            if (status === 'Learning') return 'badge-warning';
+            return 'badge-secondary';
+        }
+
+        function renderIslLessonsGrid() {
+            const grid = document.getElementById('isl-lessons-grid');
+            if (!grid) return;
+            const q = (document.getElementById('isl-search-input')?.value || '').trim().toLowerCase();
+            const onlySupported = Boolean(document.getElementById('isl-only-supported-chk')?.checked);
+
+            const filtered = islAllLessons.filter(item => {
+                if (islSelectedCategory !== 'All' && item.category !== islSelectedCategory) return false;
+                if (onlySupported && !item.recognition_supported) return false;
+                if (q) {
+                    const hay = `${item.display_word} ${item.canonical_label} ${item.category} ${item.meaning}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+
+            if (filtered.length === 0) {
+                grid.innerHTML = '<p style="color:var(--text-muted); grid-column:1/-1;">No ISL lessons match your filter.</p>';
+                return;
+            }
+
+            grid.innerHTML = filtered.map(item => `
+                <div onclick="openIslLessonDetail(${item.id})" style="cursor:pointer; background:#ffffff; border:1px solid var(--border-color); border-radius:0.65rem; padding:0.85rem; display:flex; flex-direction:column; justify-content:space-between; gap:0.5rem;">
+                    <div>
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.4rem;">
+                            <strong style="color:var(--text-main); font-size:0.98rem;">${escapeHtml(item.display_word)}</strong>
+                            <span class="badge ${masteryBadgeClass(item.mastery_status)}" style="font-size:0.7rem;">${escapeHtml(item.mastery_status || 'Not started')}</span>
+                        </div>
+                        <div style="font-size:0.77rem; color:var(--text-muted); margin-top:0.2rem;">${escapeHtml(item.category)}</div>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; flex-wrap:wrap; font-size:0.75rem;">
+                        <span style="color:${item.recognition_supported ? 'var(--accent-green)' : 'var(--text-muted)'}; font-weight:700;">
+                            ${item.recognition_supported ? '✓ AI Grading Ready' : '📖 Visual Study'}
+                        </span>
+                        <span style="color:${item.video_available ? 'var(--primary-color)' : '#94a3b8'};">
+                            ${item.video_available ? '🎬 Video Ready' : '🎬 Video Soon'}
+                        </span>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function openIslLessonDetail(lessonId) {
+            switchIslSubview('lesson');
+            activeIslLessonId = lessonId;
+
+            try {
+                const res = await fetch(`/api/isl/lessons/${lessonId}?language=${encodeURIComponent(selectedLanguage)}&room_code=${encodeURIComponent(ROOM_CODE)}&student_name=${encodeURIComponent(STUDENT_NAME)}`);
+                if (!res.ok) {
+                    showToast('Could not load ISL lesson details.', 'Lesson Error');
+                    return;
+                }
+                const data = await res.json();
+                const lesson = data.lesson;
+                activeIslLesson = lesson;
+                islPrevLessonId = lesson.prev_lesson_id;
+                islNextLessonId = lesson.next_lesson_id;
+
+                document.getElementById('isl-lesson-category').textContent = lesson.category;
+                document.getElementById('isl-lesson-word').textContent = lesson.display_word;
+                document.getElementById('isl-lesson-meaning').textContent = lesson.meaning || '--';
+                document.getElementById('isl-lesson-explanation').textContent = lesson.explanation || '--';
+                document.getElementById('isl-lesson-tips').textContent = lesson.practice_tips || '--';
+
+                const locRow = document.getElementById('isl-lesson-localized-row');
+                if (lesson.localized_language && lesson.localized_language !== 'en' && lesson.localized_meaning) {
+                    locRow.style.display = 'block';
+                    document.getElementById('isl-lesson-localized-meaning').textContent = `${lesson.localized_word} — ${lesson.localized_meaning}`;
+                } else {
+                    locRow.style.display = 'none';
+                }
+
+                const mStatus = lesson.mastery?.mastery_status || 'Not started';
+                const mBadge = document.getElementById('isl-lesson-mastery-badge');
+                mBadge.className = `badge ${masteryBadgeClass(mStatus)}`;
+                mBadge.textContent = mStatus;
+
+                const gBadge = document.getElementById('isl-lesson-grading-badge');
+                const unsupBanner = document.getElementById('isl-learn-unsupported-banner');
+                const startBtn = document.getElementById('btnIslStartPractice');
+
+                if (lesson.grading_available) {
+                    gBadge.className = 'badge badge-success';
+                    gBadge.textContent = '✓ AI Grading Active';
+                    unsupBanner.style.display = 'none';
+                    startBtn.disabled = false;
+                } else {
+                    gBadge.className = 'badge badge-warning';
+                    gBadge.textContent = '📖 Visual Study Only';
+                    unsupBanner.style.display = 'block';
+                    unsupBanner.textContent = `Automated webcam grading is unavailable for "${lesson.display_word}" because the current verified word model supports 19 canonical words with >=10 training samples. Study the demonstration notes cleanly without fake grading.`;
+                    startBtn.disabled = false; // Camera can still run to give honest 'grading_unavailable' notice
+                }
+
+                const videoEl = document.getElementById('islDemoVideo');
+                const phEl = document.getElementById('islVideoPlaceholder');
+                const ctrlBar = document.getElementById('isl-video-controls-bar');
+                islRefImages = Array.isArray(lesson.reference_images) ? lesson.reference_images : [];
+                islRefIdx = 0;
+
+                if (lesson.video_available && lesson.video_path) {
+                    videoEl.src = lesson.video_path;
+                    videoEl.style.display = 'block';
+                    phEl.style.display = 'none';
+                    ctrlBar.style.display = 'flex';
+                } else {
+                    videoEl.pause();
+                    videoEl.removeAttribute('src');
+                    videoEl.style.display = 'none';
+                    phEl.style.display = 'flex';
+                    ctrlBar.style.display = 'none';
+                    renderIslRefGallery();
+                }
+
+                document.getElementById('isl-prev-lesson-btn').disabled = !islPrevLessonId;
+                document.getElementById('isl-next-lesson-btn').disabled = !islNextLessonId;
+                document.getElementById('isl-practice-outcome-msg').textContent = 'Click "Start Practice" and perform the sign steadily in view of the camera.';
+                document.getElementById('isl-practice-guidance').textContent = '';
+                document.getElementById('isl-learn-top3').innerHTML = '';
+            } catch (err) {
+                console.warn('Error loading lesson detail:', err);
+            }
+        }
+
+        function navigateIslLesson(direction) {
+            const nextId = direction === 'prev' ? islPrevLessonId : islNextLessonId;
+            if (nextId) openIslLessonDetail(nextId);
+        }
+
+        function openIslExploreView() {
+            switchIslSubview('explore');
+            document.getElementById('isl-explore-top3').innerHTML = '';
+            document.getElementById('isl-explore-message').textContent = 'Start the camera and sign one of the supported words to discover top matches.';
+        }
+
+        function toggleIslDemoPlay() {
+            const v = document.getElementById('islDemoVideo');
+            if (!v || !v.src) return;
+            if (v.paused) v.play(); else v.pause();
+        }
+        function replayIslDemoVideo() {
+            const v = document.getElementById('islDemoVideo');
+            if (!v || !v.src) return;
+            v.currentTime = 0;
+            v.play();
+        }
+        function setIslDemoSpeed(rate) {
+            const v = document.getElementById('islDemoVideo');
+            if (v) v.playbackRate = rate;
+        }
+        function fullscreenIslDemoVideo() {
+            const v = document.getElementById('islDemoVideo');
+            if (v && v.requestFullscreen) v.requestFullscreen();
+        }
+
+        async function startIslPracticeCamera(modeTarget) {
+            stopCamera();
+            stopQuizSignCamera();
+            stopIslPracticeCamera();
+
+            activeSignTarget = modeTarget === 'explore' ? 'explore' : 'learn';
+            initMediaPipe();
+
+            try {
+                webcamStream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: 'user' } });
+                const { video, canvas } = getActiveSignVideoAndCanvas();
+                video.srcObject = webcamStream;
+                await video.play();
+
+                isCameraRunning = true;
+                canvas.width = video.videoWidth || 640;
+                canvas.height = video.videoHeight || 480;
+
+                if (activeSignTarget === 'learn') {
+                    const ph = document.getElementById('islLearnCamPlaceholder');
+                    if (ph) ph.style.display = 'none';
+                    document.getElementById('btnIslStartPractice').disabled = true;
+                    document.getElementById('btnIslStopPractice').disabled = false;
+                } else {
+                    const ph = document.getElementById('islExploreCamPlaceholder');
+                    if (ph) ph.style.display = 'none';
+                    document.getElementById('btnIslStartExplore').disabled = true;
+                    document.getElementById('btnIslStopExplore').disabled = false;
+                }
+
+                setRecognitionState('WAITING', 0);
+                requestAnimationFrame(processVideoFrame);
+            } catch (err) {
+                setRecognitionState('ERROR');
+                showToast('Camera unavailable: ' + err.message, 'Camera Error');
+            }
+        }
+
+        function stopIslPracticeCamera() {
+            if (activeSignTarget === 'learn' || activeSignTarget === 'explore') {
+                isCameraRunning = false;
+                if (animFrameId) cancelAnimationFrame(animFrameId);
+                animFrameId = null;
+                if (webcamStream) {
+                    webcamStream.getTracks().forEach(t => t.stop());
+                    webcamStream = null;
+                }
+                landmarkBuffer = [];
+                ['islLearnOutputCanvas', 'islExploreOutputCanvas'].forEach(cid => {
+                    const c = document.getElementById(cid);
+                    if (c) {
+                        const ctx = c.getContext('2d');
+                        ctx.clearRect(0, 0, c.width, c.height);
+                    }
+                });
+                activeSignTarget = 'main';
+            }
+            ['islLearnWebcam', 'islExploreWebcam'].forEach(vidId => {
+                const v = document.getElementById(vidId);
+                if (v && v.srcObject) {
+                    v.srcObject = null;
+                }
+            });
+            const lph = document.getElementById('islLearnCamPlaceholder');
+            const eph = document.getElementById('islExploreCamPlaceholder');
+            if (lph) lph.style.display = 'flex';
+            if (eph) eph.style.display = 'flex';
+            const sp = document.getElementById('btnIslStartPractice');
+            const stp = document.getElementById('btnIslStopPractice');
+            const se = document.getElementById('btnIslStartExplore');
+            const ste = document.getElementById('btnIslStopExplore');
+            if (sp) sp.disabled = false;
+            if (stp) stp.disabled = true;
+            if (se) se.disabled = false;
+            if (ste) ste.disabled = true;
+            const lf = document.getElementById('isl-learn-frames');
+            const ef = document.getElementById('isl-explore-frames');
+            if (lf) lf.textContent = '0 / 30 frames';
+            if (ef) ef.textContent = '0 / 30 frames';
+            const lb = document.getElementById('isl-learn-state-badge');
+            const eb = document.getElementById('isl-explore-state-badge');
+            if (lb) { lb.className = 'badge badge-secondary'; lb.textContent = 'STATE: WAITING'; }
+            if (eb) { eb.className = 'badge badge-secondary'; eb.textContent = 'STATE: WAITING'; }
+        }
+
+        function handleIslPredictionResult(data, requestTarget) {
+            if (requestTarget === 'explore') {
+                const top3 = data.top_predictions || [];
+                const msgEl = document.getElementById('isl-explore-message');
+                const listEl = document.getElementById('isl-explore-top3');
+                msgEl.textContent = data.message || 'Top supported word candidates:';
+                if (data.uncertain) {
+                    setRecognitionState('LOW_CONFIDENCE', 30, 'Uncertain', Math.round(data.confidence || 0));
+                } else {
+                    setRecognitionState('PREDICTED', 30, data.predicted_word || '', Math.round(data.confidence || 0));
+                }
+                listEl.innerHTML = top3.map((item, idx) => `
+                    <div style="display:flex; justify-content:space-between; align-items:center; background:#ffffff; border:1px solid var(--border-color); border-radius:0.5rem; padding:0.6rem 0.75rem;">
+                        <div>
+                            <strong>${idx + 1}. ${escapeHtml(item.display_word || item.word)}</strong>
+                            <div style="font-size:0.78rem; color:var(--text-muted);">Confidence: ${Math.round(item.confidence || 0)}% • ${escapeHtml(item.category || '')}</div>
+                        </div>
+                        ${item.lesson_id ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem; font-size:0.78rem;" onclick="openIslLessonDetail(${item.lesson_id})">Practice Lesson →</button>` : ''}
+                    </div>
+                `).join('') || '<span style="font-size:0.83rem; color:var(--text-muted);">No matching predictions yet.</span>';
+                return;
+            }
+
+            // Lesson Practice feedback (never mutates main sign or quiz state)
+            const msgEl = document.getElementById('isl-practice-outcome-msg');
+            const guideEl = document.getElementById('isl-practice-guidance');
+            const top3El = document.getElementById('isl-learn-top3');
+            const outcome = data.outcome || 'uncertain';
+            const conf = Math.round(data.confidence || 0);
+
+            msgEl.textContent = data.message || 'Practice evaluation completed.';
+            if (outcome === 'correct') {
+                msgEl.style.color = 'var(--accent-green)';
+                setRecognitionState('PREDICTED', 30, data.predicted_word || '', conf);
+            } else if (outcome === 'different_sign') {
+                msgEl.style.color = 'var(--accent-amber)';
+                setRecognitionState('LOW_CONFIDENCE', 30, data.predicted_word || 'Different Sign', conf);
+            } else {
+                msgEl.style.color = 'var(--text-main)';
+                setRecognitionState('LOW_CONFIDENCE', 30, 'Uncertain', conf);
+            }
+
+            const guidance = Array.isArray(data.guidance) ? data.guidance : [];
+            guideEl.innerHTML = guidance.map(g => `• ${escapeHtml(g)}`).join('<br>');
+
+            const top3 = data.top_predictions || [];
+            top3El.innerHTML = top3.map(item => `
+                <span class="badge badge-secondary">${escapeHtml(item.word)}: ${Math.round(item.confidence || 0)}%</span>
+            `).join('');
+
+            if (data.attempt_recorded && data.lesson_progress) {
+                const mBadge = document.getElementById('isl-lesson-mastery-badge');
+                const mStatus = data.lesson_progress.mastery_status || 'Learning';
+                mBadge.className = `badge ${masteryBadgeClass(mStatus)}`;
+                mBadge.textContent = mStatus;
+                loadIslCatalogAndProgress();
             }
         }
 

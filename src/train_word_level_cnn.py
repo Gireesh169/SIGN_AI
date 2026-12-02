@@ -118,7 +118,9 @@ def train_word_level_cnn():
     optimizer = optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
 
     best_val_acc = 0.0
-    best_state = None
+    best_model_state = None
+    best_encoder_state = None
+    last_train_acc = 0.0
 
     for epoch in range(1, 9):
         model.train()
@@ -136,6 +138,7 @@ def train_word_level_cnn():
             train_loss += loss.item() * len(lbls)
 
         train_acc = train_correct / len(ds_train)
+        last_train_acc = train_acc
 
         # Validation
         model.eval()
@@ -152,11 +155,40 @@ def train_word_level_cnn():
 
         if val_acc >= best_val_acc:
             best_val_acc = val_acc
-            best_state = copy.deepcopy(model.encoder.state_dict())
+            best_model_state = copy.deepcopy(model.state_dict())
+            best_encoder_state = copy.deepcopy(model.encoder.state_dict())
 
-    if best_state:
-        torch.save(best_state, SAVE_CNN_PATH)
+    if best_model_state:
+        # Preserve encoder checkpoint for backward compatibility with extract_word_pretrained_features.py
+        torch.save(best_encoder_state, SAVE_CNN_PATH)
         print(f"\n[Saved] Fine-tuned MobileNetV3 encoder saved to: {SAVE_CNN_PATH}")
+
+        # Save complete classifier bundle (weights + architecture + label map + preprocessing + validation metrics)
+        full_ckpt_path = os.path.join(MODELS_DIR, 'word_cnn_classifier_full.pth')
+        torch.save({
+            'model_state_dict': best_model_state,
+            'architecture_config': {
+                'class_name': 'WordCNNClassifier',
+                'num_classes': len(word_classes),
+                'embed_dim': 64,
+                'input_shape': [3, 112, 112],
+            },
+            'label_to_idx': word_label_map,
+            'idx_to_label': {str(i): name for name, i in word_label_map.items()},
+            'preprocessing_config': {
+                'resize': [112, 112],
+                'mean': [0.485, 0.456, 0.406],
+                'std': [0.229, 0.224, 0.225],
+                'dataset_type': 'independent_still_images',
+            },
+            'validation_metrics': {
+                'train_samples': len(ds_train),
+                'val_samples': len(ds_val),
+                'train_accuracy': round(float(last_train_acc), 4),
+                'best_val_accuracy': round(float(best_val_acc), 4),
+            },
+        }, full_ckpt_path)
+        print(f"[Saved] Complete WordCNNClassifier checkpoint saved to: {full_ckpt_path}")
 
 if __name__ == '__main__':
     train_word_level_cnn()

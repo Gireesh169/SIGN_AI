@@ -365,6 +365,50 @@ class ClassroomDatabase:
             )
         ''')
 
+        # 24. ISL Learning Lab Lessons Catalog Table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS isl_learning_lessons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                canonical_label TEXT UNIQUE NOT NULL,
+                display_word TEXT NOT NULL,
+                category TEXT NOT NULL,
+                meaning TEXT NOT NULL,
+                explanation TEXT NOT NULL,
+                practice_tips TEXT,
+                video_path TEXT,
+                language_region TEXT DEFAULT 'ISL (India)',
+                instructor_source TEXT DEFAULT 'Pending Instructor Upload',
+                review_status TEXT DEFAULT 'pending_video',
+                is_active INTEGER DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
+        # 25. Student ISL Learning Practice Attempts Table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS student_isl_practice (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_name TEXT NOT NULL,
+                room_code TEXT NOT NULL,
+                lesson_id INTEGER NOT NULL,
+                target_label TEXT NOT NULL,
+                predicted_label TEXT,
+                confidence REAL DEFAULT 0.0,
+                result_status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 1,
+                practiced_at TEXT NOT NULL,
+                FOREIGN KEY (room_code) REFERENCES rooms (room_code),
+                FOREIGN KEY (lesson_id) REFERENCES isl_learning_lessons (id)
+            )
+        ''')
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_isl_practice_student ON student_isl_practice (room_code, student_name, lesson_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_isl_practice_recent ON student_isl_practice (room_code, student_name, practiced_at)"
+        )
+
         # Vernacular Smart Classroom Schema Migrations (Safe column additions)
         migrations = [
             ("rooms", "source_language", "TEXT DEFAULT 'hi'"),
@@ -1867,4 +1911,379 @@ class ClassroomDatabase:
             'email': r[4],
             'created_at': r[5]
         } for r in rows]
+
+    # =========================================================================
+    # 9. ISL LEARNING LAB LESSONS & PRACTICE PROGRESS
+    # =========================================================================
+    MASTERY_MIN_SUCCESS_ATTEMPTS = 3
+    MASTERY_MIN_CONFIDENCE = 55.0
+    MASTERY_MIN_SESSION_GAP_SEC = 60
+    MASTERY_MIN_SESSIONS = 2
+
+    def sync_isl_lessons(self, lessons_seed):
+        """Idempotently inserts canonical ISL lessons while preserving existing custom/video edits."""
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        for item in lessons_seed:
+            cursor.execute('''
+                INSERT OR IGNORE INTO isl_learning_lessons (
+                    canonical_label, display_word, category, meaning, explanation,
+                    practice_tips, video_path, language_region, instructor_source,
+                    review_status, is_active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            ''', (
+                item['canonical_label'],
+                item['display_word'],
+                item['category'],
+                item['meaning'],
+                item['explanation'],
+                item.get('practice_tips', ''),
+                item.get('video_path', ''),
+                item.get('language_region', 'ISL (India)'),
+                item.get('instructor_source', 'Pending Instructor Upload'),
+                item.get('review_status', 'pending_video'),
+                now,
+                now,
+            ))
+            # If a verified video exists on disk and lesson was pending_video, sync path safely
+            if item.get('video_available') and item.get('video_path'):
+                cursor.execute('''
+                    UPDATE isl_learning_lessons
+                    SET video_path = ?, review_status = CASE WHEN review_status = 'pending_video' THEN 'approved' ELSE review_status END,
+                        updated_at = ?
+                    WHERE canonical_label = ? AND (video_path IS NULL OR video_path = '' OR review_status = 'pending_video')
+                ''', (item['video_path'], now, item['canonical_label']))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def _row_to_isl_lesson(r):
+        return {
+            'id': r[0],
+            'canonical_label': r[1],
+            'display_word': r[2],
+            'category': r[3],
+            'meaning': r[4],
+            'explanation': r[5],
+            'practice_tips': r[6] or '',
+            'video_path': r[7] or '',
+            'language_region': r[8] or 'ISL (India)',
+            'instructor_source': r[9] or 'Pending Instructor Upload',
+            'review_status': r[10] or 'pending_video',
+            'is_active': bool(r[11]),
+            'created_at': r[12],
+            'updated_at': r[13],
+        }
+
+    _ISL_LESSON_SELECT = """
+        SELECT id, canonical_label, display_word, category, meaning, explanation,
+               practice_tips, video_path, language_region, instructor_source,
+               review_status, is_active, created_at, updated_at
+        FROM isl_learning_lessons
+    """
+
+    def get_isl_lessons(self, category=None, search=None, active_only=True):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        clauses = []
+        params = []
+        if active_only:
+            clauses.append("is_active = 1")
+        if category and category.lower() != 'all':
+            clauses.append("LOWER(category) = LOWER(?)")
+            params.append(category.strip())
+        if search and search.strip():
+            like_q = f"%{search.strip()}%"
+            clauses.append("(LOWER(canonical_label) LIKE LOWER(?) OR LOWER(display_word) LIKE LOWER(?) OR LOWER(meaning) LIKE LOWER(?))")
+            params.extend([like_q, like_q, like_q])
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        cursor.execute(self._ISL_LESSON_SELECT + where_sql + " ORDER BY display_word ASC", params)
+        rows = cursor.fetchall()
+        conn.close()
+        return [self._row_to_isl_lesson(r) for r in rows]
+
+    def get_isl_lesson_by_id(self, lesson_id):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(self._ISL_LESSON_SELECT + " WHERE id = ?", (int(lesson_id),))
+        r = cursor.fetchone()
+        conn.close()
+        return self._row_to_isl_lesson(r) if r else None
+
+    def get_isl_lesson_by_label(self, canonical_label):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            self._ISL_LESSON_SELECT + " WHERE UPPER(TRIM(canonical_label)) = UPPER(TRIM(?)) LIMIT 1",
+            (canonical_label,),
+        )
+        r = cursor.fetchone()
+        conn.close()
+        return self._row_to_isl_lesson(r) if r else None
+
+    def update_isl_lesson_video(self, lesson_id, video_path, instructor_source='Classroom Instructor', review_status='approved'):
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            UPDATE isl_learning_lessons
+            SET video_path = ?, instructor_source = ?, review_status = ?, updated_at = ?
+            WHERE id = ?
+        ''', (video_path, instructor_source, review_status, now, int(lesson_id)))
+        conn.commit()
+        conn.close()
+        return self.get_isl_lesson_by_id(lesson_id)
+
+    def record_isl_practice_attempt(self, room_code, student_name, lesson_id, target_label, predicted_label, confidence, result_status, practiced_at=None):
+        ts = practiced_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COALESCE(MAX(attempts), 0) FROM student_isl_practice WHERE room_code = ? AND LOWER(TRIM(student_name)) = LOWER(TRIM(?)) AND lesson_id = ?",
+            (room_code, student_name, int(lesson_id)),
+        )
+        prev_attempts = int(cursor.fetchone()[0] or 0)
+        next_attempt = prev_attempts + 1
+        cursor.execute('''
+            INSERT INTO student_isl_practice (
+                student_name, room_code, lesson_id, target_label, predicted_label,
+                confidence, result_status, attempts, practiced_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (
+            student_name,
+            room_code,
+            int(lesson_id),
+            target_label,
+            predicted_label or '',
+            float(confidence or 0.0),
+            result_status,
+            next_attempt,
+            ts,
+        ))
+        rec_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return {
+            'id': rec_id,
+            'student_name': student_name,
+            'room_code': room_code,
+            'lesson_id': int(lesson_id),
+            'target_label': target_label,
+            'predicted_label': predicted_label,
+            'confidence': float(confidence or 0.0),
+            'result_status': result_status,
+            'attempts': next_attempt,
+            'practiced_at': ts,
+        }
+
+    def get_student_isl_recent_attempts(self, room_code, student_name, limit=15):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT p.id, p.lesson_id, p.target_label, l.display_word, l.category,
+                   p.predicted_label, p.confidence, p.result_status, p.attempts, p.practiced_at
+            FROM student_isl_practice p
+            JOIN isl_learning_lessons l ON p.lesson_id = l.id
+            WHERE p.room_code = ? AND LOWER(TRIM(p.student_name)) = LOWER(TRIM(?))
+            ORDER BY p.practiced_at DESC, p.id DESC
+            LIMIT ?
+        ''', (room_code, student_name, int(limit)))
+        rows = cursor.fetchall()
+        conn.close()
+        return [{
+            'id': r[0],
+            'lesson_id': r[1],
+            'target_label': r[2],
+            'display_word': r[3],
+            'category': r[4],
+            'predicted_label': r[5],
+            'confidence': float(r[6] or 0.0),
+            'result_status': r[7],
+            'attempts': int(r[8] or 1),
+            'practiced_at': r[9],
+        } for r in rows]
+
+    @classmethod
+    def _compute_mastery_status(cls, attempt_rows):
+        """
+        Determines honest mastery state from actual practice history:
+        - Not started: 0 attempts
+        - Consistently recognized: >=3 'correct' attempts with conf >= 55 across >=2 separated sessions (>=60s gap)
+        - Needs revision: recent 'different_sign'/'uncertain' failures, or stale >7 days without mastery
+        - Learning: practiced at least once and progressing
+        """
+        if not attempt_rows:
+            return 'Not started'
+
+        high_conf_correct = [
+            r for r in attempt_rows
+            if r['result_status'] == 'correct' and r['confidence'] >= cls.MASTERY_MIN_CONFIDENCE
+        ]
+        # Count separated practice sessions among high-confidence correct attempts
+        sessions = []
+        for r in sorted(high_conf_correct, key=lambda x: x['practiced_at']):
+            try:
+                dt = datetime.strptime(r['practiced_at'], "%Y-%m-%d %H:%M:%S")
+            except Exception:
+                dt = datetime.now()
+            if not sessions or (dt - sessions[-1]).total_seconds() >= cls.MASTERY_MIN_SESSION_GAP_SEC:
+                sessions.append(dt)
+
+        if len(high_conf_correct) >= cls.MASTERY_MIN_SUCCESS_ATTEMPTS and len(sessions) >= cls.MASTERY_MIN_SESSIONS:
+            # Check staleness (>14 days without practice drops to Needs revision)
+            latest_str = max(r['practiced_at'] for r in attempt_rows)
+            try:
+                latest_dt = datetime.strptime(latest_str, "%Y-%m-%d %H:%M:%S")
+                if (datetime.now() - latest_dt).days > 14:
+                    return 'Needs revision'
+            except Exception:
+                pass
+            return 'Consistently recognized'
+
+        latest = sorted(attempt_rows, key=lambda x: (x['practiced_at'], x['id']))[-1]
+        incorrect_cnt = sum(1 for r in attempt_rows if r['result_status'] in ('different_sign', 'uncertain'))
+        if latest['result_status'] in ('different_sign', 'uncertain') and (incorrect_cnt >= 2 or len(attempt_rows) >= 2):
+            return 'Needs revision'
+
+        return 'Learning'
+
+    def get_student_isl_progress(self, room_code, student_name):
+        lessons = self.get_isl_lessons(active_only=True)
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT id, lesson_id, target_label, predicted_label, confidence, result_status, attempts, practiced_at
+            FROM student_isl_practice
+            WHERE room_code = ? AND LOWER(TRIM(student_name)) = LOWER(TRIM(?))
+            ORDER BY practiced_at ASC, id ASC
+        ''', (room_code, student_name))
+        rows = cursor.fetchall()
+        conn.close()
+
+        by_lesson = {}
+        for r in rows:
+            by_lesson.setdefault(r[1], []).append({
+                'id': r[0],
+                'lesson_id': r[1],
+                'target_label': r[2],
+                'predicted_label': r[3],
+                'confidence': float(r[4] or 0.0),
+                'result_status': r[5],
+                'attempts': int(r[6] or 1),
+                'practiced_at': r[7],
+            })
+
+        lesson_progress = {}
+        practiced_count = 0
+        mastered_count = 0
+        revision_count = 0
+        learning_count = 0
+
+        for lesson in lessons:
+            lid = lesson['id']
+            hist = by_lesson.get(lid, [])
+            status = self._compute_mastery_status(hist)
+            if hist:
+                practiced_count += 1
+            if status == 'Consistently recognized':
+                mastered_count += 1
+            elif status == 'Needs revision':
+                revision_count += 1
+            elif status == 'Learning':
+                learning_count += 1
+
+            correct_cnt = sum(1 for h in hist if h['result_status'] == 'correct')
+            best_conf = max((h['confidence'] for h in hist), default=0.0)
+            last_practiced = hist[-1]['practiced_at'] if hist else None
+            lesson_progress[lid] = {
+                'lesson_id': lid,
+                'canonical_label': lesson['canonical_label'],
+                'display_word': lesson['display_word'],
+                'category': lesson['category'],
+                'mastery_status': status,
+                'attempt_count': len(hist),
+                'correct_count': correct_cnt,
+                'best_confidence': round(best_conf, 1),
+                'last_practiced_at': last_practiced,
+            }
+
+        recent_attempts = self.get_student_isl_recent_attempts(room_code, student_name, limit=12)
+        return {
+            'room_code': room_code,
+            'student_name': student_name,
+            'total_available_signs': len(lessons),
+            'signs_practiced': practiced_count,
+            'signs_consistently_recognized': mastered_count,
+            'signs_learning': learning_count,
+            'signs_needing_revision': revision_count,
+            'mastery_criteria': {
+                'min_successful_attempts': self.MASTERY_MIN_SUCCESS_ATTEMPTS,
+                'min_confidence': self.MASTERY_MIN_CONFIDENCE,
+                'min_distinct_sessions': self.MASTERY_MIN_SESSIONS,
+                'min_session_gap_seconds': self.MASTERY_MIN_SESSION_GAP_SEC,
+            },
+            'by_lesson': lesson_progress,
+            'recent_attempts': recent_attempts,
+        }
+
+    def get_student_isl_recommendations(self, room_code, student_name, supported_labels=None):
+        lessons = self.get_isl_lessons(active_only=True)
+        progress = self.get_student_isl_progress(room_code, student_name)
+        by_lesson = progress['by_lesson']
+        supported_set = set(supported_labels or [])
+
+        retry_difficult = []
+        practice_recent = []
+        continue_category = []
+        revise_stale = []
+
+        started_categories = set()
+        for lid, pinfo in by_lesson.items():
+            if pinfo['attempt_count'] > 0:
+                started_categories.add(pinfo['category'])
+
+        for lesson in lessons:
+            lid = lesson['id']
+            pinfo = by_lesson.get(lid, {})
+            status = pinfo.get('mastery_status', 'Not started')
+            entry = {
+                'lesson_id': lid,
+                'canonical_label': lesson['canonical_label'],
+                'display_word': lesson['display_word'],
+                'category': lesson['category'],
+                'mastery_status': status,
+                'attempt_count': pinfo.get('attempt_count', 0),
+                'last_practiced_at': pinfo.get('last_practiced_at'),
+                'recognition_supported': lesson['canonical_label'] in supported_set,
+            }
+
+            if status == 'Needs revision':
+                retry_difficult.append(entry)
+                if pinfo.get('last_practiced_at'):
+                    try:
+                        dt = datetime.strptime(pinfo['last_practiced_at'], "%Y-%m-%d %H:%M:%S")
+                        if (datetime.now() - dt).days >= 3:
+                            revise_stale.append(entry)
+                    except Exception:
+                        pass
+            elif status == 'Learning':
+                practice_recent.append(entry)
+            elif status == 'Not started':
+                if (not started_categories or lesson['category'] in started_categories):
+                    # Prioritize signs that have validated AI recognition when available
+                    continue_category.append(entry)
+
+        continue_category.sort(key=lambda x: (0 if x['recognition_supported'] else 1, x['display_word']))
+        practice_recent.sort(key=lambda x: x.get('last_practiced_at') or '', reverse=True)
+
+        return {
+            'room_code': room_code,
+            'student_name': student_name,
+            'retry_difficult': retry_difficult[:6],
+            'practice_recent': practice_recent[:6],
+            'continue_category': continue_category[:8],
+            'revise_stale': revise_stale[:6],
+        }
+
 

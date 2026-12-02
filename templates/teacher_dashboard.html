@@ -399,6 +399,23 @@
                     <div id="content-list-container" class="timeline-list" style="max-height: 620px;">
                         <!-- Content loaded dynamically -->
                     </div>
+
+                    <details id="teacher-isl-video-card" style="margin-top:1.25rem; background:var(--bg-dark); border:1px solid var(--border-color); border-radius:0.75rem; padding:0.9rem;">
+                        <summary style="cursor:pointer; font-weight:700; color:var(--primary-color); font-size:0.95rem;">
+                            🤟 Manage Approved ISL Learning Lab Demonstration Videos
+                        </summary>
+                        <p style="font-size:0.82rem; color:var(--text-muted); margin:0.5rem 0 0.75rem 0;">
+                            Upload instructor-verified demonstration videos (.mp4, .webm, .mov, max 16 MB) for specific ISL vocabulary lessons.
+                        </p>
+                        <form onsubmit="uploadTeacherIslVideo(event)" style="display:flex; gap:0.65rem; flex-wrap:wrap; align-items:center;">
+                            <select id="teacherIslLessonSelect" class="form-control" required style="flex:1; min-width:220px; background:#ffffff; color:var(--text-main);">
+                                <option value="">Loading ISL vocabulary lessons...</option>
+                            </select>
+                            <input type="file" id="teacherIslVideoFile" accept=".mp4,.webm,.mov" required style="font-size:0.85rem; color:var(--text-muted);">
+                            <button type="submit" class="btn btn-primary" style="padding:0.4rem 0.9rem;">🎬 Upload Approved Video</button>
+                        </form>
+                        <div id="teacher-isl-video-feedback" style="display:none; margin-top:0.6rem; font-size:0.83rem; font-weight:600;"></div>
+                    </details>
                 </div>
 
                 <!-- DOCUMENT PREVIEW MODAL -->
@@ -444,7 +461,7 @@
 
             if (tabId === 'tab-quiz') loadTeacherQuizzes();
             if (tabId === 'tab-announcements') loadAnnouncements();
-            if (tabId === 'tab-content') loadContent();
+            if (tabId === 'tab-content') { loadContent(); loadTeacherIslLessons(); }
         }
 
         socket.on('connect', () => {
@@ -1368,6 +1385,59 @@
                 btn.innerText = "🛑 STOP SPEECH";
             } else {
                 recognition.stop();
+            }
+        }
+
+        async function loadTeacherIslLessons() {
+            const sel = document.getElementById('teacherIslLessonSelect');
+            if (!sel) return;
+            try {
+                const res = await fetch('/api/isl/lessons');
+                if (!res.ok) return;
+                const data = await res.json();
+                const lessons = data.lessons || [];
+                sel.innerHTML = lessons.map(item => `
+                    <option value="${item.id}">${item.display_word} (${item.category}) ${item.video_available ? '🎬 Ready' : '— No Video'}</option>
+                `).join('');
+            } catch (err) {
+                console.warn('Could not load ISL lessons list:', err);
+            }
+        }
+
+        async function uploadTeacherIslVideo(event) {
+            event.preventDefault();
+            const sel = document.getElementById('teacherIslLessonSelect');
+            const fileInput = document.getElementById('teacherIslVideoFile');
+            const fb = document.getElementById('teacher-isl-video-feedback');
+            if (!sel || !sel.value || !fileInput || !fileInput.files.length) return;
+
+            const formData = new FormData();
+            formData.append('room_code', ROOM_CODE);
+            formData.append('teacher_name', TEACHER_NAME);
+            formData.append('file', fileInput.files[0]);
+
+            fb.style.display = 'block';
+            fb.style.color = 'var(--text-muted)';
+            fb.textContent = 'Uploading approved ISL video...';
+
+            try {
+                const res = await fetch(`/api/isl/lessons/${sel.value}/video`, {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    fb.style.color = 'var(--accent-green)';
+                    fb.textContent = data.message || 'Demonstration video saved.';
+                    fileInput.value = '';
+                    loadTeacherIslLessons();
+                } else {
+                    fb.style.color = 'var(--accent-red)';
+                    fb.textContent = data.error || 'Failed to upload video.';
+                }
+            } catch (err) {
+                fb.style.color = 'var(--accent-red)';
+                fb.textContent = 'Upload failed: ' + err.message;
             }
         }
 
