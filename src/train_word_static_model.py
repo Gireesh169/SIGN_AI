@@ -32,6 +32,7 @@ WORD_CATALOG_MAPPING_PATH = os.path.join(MODELS_DIR, "word_label_mapping.json")
 STATIC_WORD_MODEL_PATH = os.path.join(MODELS_DIR, "word_static_landmark_model.pth")
 STATIC_WORD_LABEL_MAP_PATH = os.path.join(MODELS_DIR, "word_static_label_mapping.json")
 WORD_MODEL_MANIFEST_PATH = os.path.join(MODELS_DIR, "word_model_manifest.json")
+WORD_REFERENCE_PROTOTYPES_PATH = os.path.join(MODELS_DIR, "word_reference_prototypes.json")
 
 MIN_SAMPLES_PER_CLASS = 10
 CONFIDENCE_THRESHOLD = 0.45
@@ -143,7 +144,28 @@ def extract_static_word_landmarks(frames_dir=WORD_FRAMES_DIR, min_samples=MIN_SA
         "skipped_unreadable": skipped_unreadable,
         "skipped_mislabeled": skipped_mislabeled,
         "class_sample_counts": {c: int(counts[c]) for c in eligible_classes},
+        "all_class_sample_counts": {c: int(counts[c]) for c in catalog_classes},
     }
+
+    # Save verified normalized reference vectors for all catalog classes for ungraded visual pose guidance
+    ref_map = {}
+    for norm_vec, cls_name, _ in raw_samples:
+        ref_map.setdefault(cls_name, []).append(norm_vec)
+    prototypes_payload = {
+        "schema_version": "1.0",
+        "normalization": "Wrist-centered & palm-scale normalized 126D landmarks (ISL_CSLRT_Corpus/Frames_Word_Level)",
+        "classes": {
+            cls_name: {
+                "sample_count": len(vecs),
+                "vectors": [np.round(v, 5).tolist() for v in vecs[:12]],
+            }
+            for cls_name, vecs in sorted(ref_map.items())
+        },
+    }
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    with open(WORD_REFERENCE_PROTOTYPES_PATH, "w", encoding="utf-8") as f:
+        json.dump(prototypes_payload, f)
+
     return X, y, label_to_idx, idx_to_label, eligible_classes, excluded_classes, summary
 
 

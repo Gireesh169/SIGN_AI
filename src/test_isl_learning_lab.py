@@ -70,6 +70,10 @@ class TestWordLevelInferenceService(unittest.TestCase):
         self.assertFalse(res["grading_available"])
         self.assertEqual(res["outcome"], "grading_unavailable")
         self.assertIsNone(res["predicted_word"])
+        self.assertTrue(res.get("pose_preview_available"))
+        self.assertIsNotNone(res.get("pose_similarity"))
+        self.assertGreaterEqual(res["pose_similarity"], 0.0)
+        self.assertLessEqual(res["pose_similarity"], 100.0)
 
     def test_invalid_sequences_raise_value_error(self):
         with self.assertRaises(ValueError):

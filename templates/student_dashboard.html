@@ -31,8 +31,19 @@
             background: #0f172a; border-radius: 0.75rem; overflow: hidden; border: 1px solid var(--border-color);
             box-shadow: var(--shadow-md);
         }
-        #webcam, #output_canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 0.75rem; }
-        #output_canvas { pointer-events: none; z-index: 6; }
+        #webcam, #output_canvas,
+        #islLearnWebcam, #islLearnOutputCanvas,
+        #islExploreWebcam, #islExploreOutputCanvas,
+        #quizWebcam, #quizOutputCanvas {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 0.75rem;
+        }
+        #output_canvas, #islLearnOutputCanvas, #islExploreOutputCanvas, #quizOutputCanvas {
+            pointer-events: none; z-index: 6;
+        }
+        .btn:disabled, button:disabled {
+            opacity: 0.45 !important;
+            cursor: not-allowed !important;
+        }
         .cam-placeholder {
             position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
             gap: 0.5rem; background: var(--bg-dark); color: var(--text-muted); font-size: 1rem; font-weight: 500; border-radius: 0.75rem; z-index: 5;
@@ -723,6 +734,8 @@
         let isProcessingFrame = false;
         let animFrameId = null;
         let landmarkBuffer = []; // Max 30 frames x 126D
+        let missingHandFrames = 0; // Grace window so single-frame drops don't wipe progress
+        let lastHandsDetectedCount = 0;
         let isInferencing = false;
         let lastPredictedSign = "";
         let lastConfidenceVal = 0;
@@ -993,8 +1006,8 @@
                 mpHands.setOptions({
                     maxNumHands: 2,
                     modelComplexity: 1,
-                    minDetectionConfidence: 0.5,
-                    minTrackingConfidence: 0.5
+                    minDetectionConfidence: 0.4,
+                    minTrackingConfidence: 0.4
                 });
                 mpHands.onResults(onMediaPipeResults);
                 console.log("[MediaPipe] Hands model initialized");
@@ -1136,26 +1149,38 @@
 
             ctx.restore();
 
-            // Manage 30-frame sequence buffer
+            lastHandsDetectedCount = handsDetected;
+            const isIslMode = (activeSignTarget === 'learn' || activeSignTarget === 'explore');
+            const targetWindow = isIslMode ? 15 : 30;
+
+            // Manage capture buffer with brief missing-frame grace period
             const frameHasUsableLandmarks = handsDetected > 0
                 && [...leftHand, ...rightHand].every(Number.isFinite)
                 && Math.max(...[...leftHand, ...rightHand].map(Math.abs)) > 0.001;
             if (frameHasUsableLandmarks) {
+                missingHandFrames = 0;
                 const frame126 = leftHand.concat(rightHand);
                 landmarkBuffer.push(frame126);
-                if (landmarkBuffer.length > 30) landmarkBuffer.shift();
+                if (landmarkBuffer.length > targetWindow) landmarkBuffer.shift();
             } else {
-                landmarkBuffer = [];
+                missingHandFrames += 1;
+                if (missingHandFrames >= 6) {
+                    landmarkBuffer = [];
+                }
             }
 
             const bufLen = landmarkBuffer.length;
 
             if (!isInferencing) {
-                if (handsDetected > 0 && bufLen < 30) {
+                if (bufLen >= targetWindow) {
+                    setRecognitionState('PROCESSING', targetWindow);
+                    const seqToSend = [...landmarkBuffer];
+                    while (seqToSend.length < 30 && seqToSend.length > 0) {
+                        seqToSend.push(seqToSend[seqToSend.length - 1]);
+                    }
+                    sendInferenceRequest(seqToSend);
+                } else if (handsDetected > 0 || (bufLen > 0 && missingHandFrames < 6)) {
                     setRecognitionState('CAPTURING', bufLen);
-                } else if (bufLen === 30) {
-                    setRecognitionState('PROCESSING', 30);
-                    sendInferenceRequest([...landmarkBuffer]);
                 } else {
                     setRecognitionState('WAITING', 0);
                 }
@@ -1167,14 +1192,18 @@
                 const isExplore = activeSignTarget === 'explore';
                 const sBadge = document.getElementById(isExplore ? 'isl-explore-state-badge' : 'isl-learn-state-badge');
                 const sFrames = document.getElementById(isExplore ? 'isl-explore-frames' : 'isl-learn-frames');
-                if (sFrames) sFrames.textContent = `${bufLen} / 30 frames`;
+                const shownLen = Math.min(15, bufLen);
+                if (sFrames) {
+                    const handTxt = lastHandsDetectedCount > 0 ? `✋ Hands: ${lastHandsDetectedCount}` : 'No hands in frame';
+                    sFrames.textContent = `${handTxt} • ${shownLen} / 15 frames`;
+                }
                 if (!sBadge) return;
                 if (state === 'WAITING') {
                     sBadge.className = 'badge badge-secondary';
                     sBadge.textContent = 'STATE: WAITING';
                 } else if (state === 'CAPTURING') {
                     sBadge.className = 'badge badge-warning';
-                    sBadge.textContent = `CAPTURING (${bufLen}/30)`;
+                    sBadge.textContent = `CAPTURING (${shownLen}/15)`;
                 } else if (state === 'PROCESSING') {
                     sBadge.className = 'badge badge-success';
                     sBadge.textContent = 'ANALYZING...';
@@ -2504,6 +2533,11 @@
                     if (!hay.includes(q)) return false;
                 }
                 return true;
+            }).sort((a, b) => {
+                if (Boolean(a.recognition_supported) !== Boolean(b.recognition_supported)) {
+                    return a.recognition_supported ? -1 : 1;
+                }
+                return (a.display_word || '').localeCompare(b.display_word || '');
             });
 
             if (filtered.length === 0) {
@@ -2578,10 +2612,10 @@
                     startBtn.disabled = false;
                 } else {
                     gBadge.className = 'badge badge-warning';
-                    gBadge.textContent = '📖 Visual Study Only';
+                    gBadge.textContent = '📖 Visual Study + Pose Preview';
                     unsupBanner.style.display = 'block';
-                    unsupBanner.textContent = `Automated webcam grading is unavailable for "${lesson.display_word}" because the current verified word model supports 19 canonical words with >=10 training samples. Study the demonstration notes cleanly without fake grading.`;
-                    startBtn.disabled = false; // Camera can still run to give honest 'grading_unavailable' notice
+                    unsupBanner.textContent = `Live hand tracking & corpus pose similarity preview work for "${lesson.display_word}". Formal pass/fail mastery grading stays disabled until >=10 training samples or videos exist.`;
+                    startBtn.disabled = false;
                 }
 
                 const videoEl = document.getElementById('islDemoVideo');
@@ -2693,6 +2727,8 @@
                     webcamStream = null;
                 }
                 landmarkBuffer = [];
+                missingHandFrames = 0;
+                lastHandsDetectedCount = 0;
                 ['islLearnOutputCanvas', 'islExploreOutputCanvas'].forEach(cid => {
                     const c = document.getElementById(cid);
                     if (c) {
@@ -2722,8 +2758,8 @@
             if (ste) ste.disabled = true;
             const lf = document.getElementById('isl-learn-frames');
             const ef = document.getElementById('isl-explore-frames');
-            if (lf) lf.textContent = '0 / 30 frames';
-            if (ef) ef.textContent = '0 / 30 frames';
+            if (lf) lf.textContent = '0 / 15 frames';
+            if (ef) ef.textContent = '0 / 15 frames';
             const lb = document.getElementById('isl-learn-state-badge');
             const eb = document.getElementById('isl-explore-state-badge');
             if (lb) { lb.className = 'badge badge-secondary'; lb.textContent = 'STATE: WAITING'; }
@@ -2737,9 +2773,9 @@
                 const listEl = document.getElementById('isl-explore-top3');
                 msgEl.textContent = data.message || 'Top supported word candidates:';
                 if (data.uncertain) {
-                    setRecognitionState('LOW_CONFIDENCE', 30, 'Uncertain', Math.round(data.confidence || 0));
+                    setRecognitionState('LOW_CONFIDENCE', 15, 'Uncertain', Math.round(data.confidence || 0));
                 } else {
-                    setRecognitionState('PREDICTED', 30, data.predicted_word || '', Math.round(data.confidence || 0));
+                    setRecognitionState('PREDICTED', 15, data.predicted_word || '', Math.round(data.confidence || 0));
                 }
                 listEl.innerHTML = top3.map((item, idx) => `
                     <div style="display:flex; justify-content:space-between; align-items:center; background:#ffffff; border:1px solid var(--border-color); border-radius:0.5rem; padding:0.6rem 0.75rem;">
@@ -2763,13 +2799,17 @@
             msgEl.textContent = data.message || 'Practice evaluation completed.';
             if (outcome === 'correct') {
                 msgEl.style.color = 'var(--accent-green)';
-                setRecognitionState('PREDICTED', 30, data.predicted_word || '', conf);
+                setRecognitionState('PREDICTED', 15, data.predicted_word || '', conf);
             } else if (outcome === 'different_sign') {
                 msgEl.style.color = 'var(--accent-amber)';
-                setRecognitionState('LOW_CONFIDENCE', 30, data.predicted_word || 'Different Sign', conf);
+                setRecognitionState('LOW_CONFIDENCE', 15, data.predicted_word || 'Different Sign', conf);
+            } else if (outcome === 'grading_unavailable' && data.pose_preview_available) {
+                const simPct = Math.round(data.pose_similarity || 0);
+                msgEl.style.color = simPct >= 75 ? 'var(--primary-color)' : 'var(--accent-amber)';
+                setRecognitionState('LOW_CONFIDENCE', 15, 'Pose Preview', simPct);
             } else {
                 msgEl.style.color = 'var(--text-main)';
-                setRecognitionState('LOW_CONFIDENCE', 30, 'Uncertain', conf);
+                setRecognitionState('LOW_CONFIDENCE', 15, 'Uncertain', conf);
             }
 
             const guidance = Array.isArray(data.guidance) ? data.guidance : [];

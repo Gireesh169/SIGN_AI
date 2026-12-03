@@ -269,19 +269,11 @@ body {
 .video-wrapper, .cam-wrapper {
     position: relative;
     width: 100%;
-<<<<<<< HEAD
-    max-width: 500px;
-    height: 280px;
-    margin: 0 auto;
-    background: #000;
-    border-radius: 0.75rem;
-=======
     max-width: 540px;
     height: 320px;
     margin: 0 auto;
     background: #0f172a;
     border-radius: 0.85rem;
->>>>>>> 52486abcac0ee7b34dbb38839bc2c707a13fa6e1
     overflow: hidden;
     border: 1px solid var(--border-color);
     box-shadow: var(--shadow-md);

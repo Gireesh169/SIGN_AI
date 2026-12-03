@@ -25,6 +25,7 @@ from train_word_static_model import (
     PROB_MARGIN_THRESHOLD,
     STATIC_WORD_MODEL_PATH,
     WORD_MODEL_MANIFEST_PATH,
+    WORD_REFERENCE_PROTOTYPES_PATH,
     StaticWordLandmarkMLP,
 )
 
@@ -59,6 +60,7 @@ class WordLevelInferenceService:
         self.prob_margin_threshold: float = PROB_MARGIN_THRESHOLD
         self.temporal_agreement_threshold: float = 0.40
         self.model_version: str = "unavailable"
+        self.reference_prototypes: Dict[str, Dict] = {}
         self.load()
 
     def load(self):
@@ -124,6 +126,7 @@ class WordLevelInferenceService:
             self.grading_enabled = bool(manifest.get("grading_enabled", False))
             self.model_version = str(ckpt.get("model_version") or manifest.get("model_version") or "1.0")
             self.model_available = True
+            self._load_reference_prototypes()
             logger.info(
                 "WordLevelInferenceService ready (%s, %d validated static classes, grading_enabled=%s)",
                 self.model_version,
@@ -136,6 +139,48 @@ class WordLevelInferenceService:
             self.grading_enabled = False
             self.load_error = f"Failed to load word-level model: {exc}"
             logger.error(self.load_error)
+
+    def _load_reference_prototypes(self):
+        self.reference_prototypes = {}
+        if not os.path.isfile(WORD_REFERENCE_PROTOTYPES_PATH):
+            return
+        try:
+            with open(WORD_REFERENCE_PROTOTYPES_PATH, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            for cls_name, info in payload.get("classes", {}).items():
+                vecs = np.array(info.get("vectors", []), dtype=np.float32)
+                if vecs.ndim == 2 and vecs.shape[1] == 126 and len(vecs) > 0:
+                    norms = np.linalg.norm(vecs, axis=1, keepdims=True) + 1e-8
+                    self.reference_prototypes[cls_name] = {
+                        "sample_count": int(info.get("sample_count", len(vecs))),
+                        "vectors": vecs / norms,
+                    }
+        except Exception as exc:
+            logger.warning("Failed to load word reference prototypes: %s", exc)
+
+    def _compute_pose_similarity(self, arr: np.ndarray, target_label: str) -> Optional[Dict]:
+        ref_info = self.reference_prototypes.get(target_label)
+        if not ref_info:
+            return None
+        frame_norms = np.max(np.abs(arr), axis=1)
+        active = arr[frame_norms > 0.001]
+        if len(active) == 0:
+            return None
+        norm_frames = normalize_sequence_features(active)  # (N_active, 126)
+        mean_vec = np.mean(norm_frames, axis=0)
+        q_direct = mean_vec / (np.linalg.norm(mean_vec) + 1e-8)
+        # Also evaluate Left/Right hand slot swap for mirrored front-camera orientations
+        q_swap = np.concatenate([mean_vec[63:], mean_vec[:63]])
+        q_swap = q_swap / (np.linalg.norm(q_swap) + 1e-8)
+
+        ref_vecs = ref_info["vectors"]
+        sim_direct = float(np.max(ref_vecs @ q_direct))
+        sim_swap = float(np.max(ref_vecs @ q_swap))
+        best_sim = max(0.0, min(1.0, max(sim_direct, sim_swap)))
+        return {
+            "pose_similarity": round(best_sim * 100.0, 1),
+            "reference_sample_count": ref_info["sample_count"],
+        }
 
     def get_status(self) -> Dict:
         return {
@@ -250,20 +295,44 @@ class WordLevelInferenceService:
 
         target_clean = str(target_label or "").strip()
         if target_clean and not self.is_word_supported(target_clean):
+            raw_res = self._run_model_on_sequence(arr) if self.model_available else {"top_predictions": [], "inference_time_ms": 0.0}
+            pose_info = self._compute_pose_similarity(arr, target_clean)
+            if pose_info is not None:
+                sim_pct = pose_info["pose_similarity"]
+                ref_cnt = pose_info["reference_sample_count"]
+                msg = (
+                    f"Live Hand Tracking Active — Pose alignment with '{target_clean}' corpus reference: "
+                    f"{sim_pct:.1f}% (Visual Pose Preview only; pass/fail mastery grading stays disabled because "
+                    f"the dataset has {ref_cnt} valid samples, below the >=10 verified minimum)."
+                )
+                guidance = [
+                    f"Your hand landmarks are tracked live (Reference similarity: {sim_pct:.1f}%).",
+                    "Compare your finger posture with the Corpus Reference photos on the left.",
+                    "Formal pass/fail mastery grading remains disabled for low-sample words (<10 images).",
+                ]
+            else:
+                msg = (
+                    f"Automated webcam grading is disabled for '{target_clean}' because the local dataset "
+                    "lacks sufficient validated training samples (>=10 static samples or sequential videos) for this sign."
+                )
+                guidance = [
+                    "Follow the Corpus Reference photos and lesson notes cleanly without pass/fail grading."
+                ]
             return {
                 "status": "success",
                 "model_available": True,
                 "grading_available": False,
+                "pose_preview_available": pose_info is not None,
+                "pose_similarity": pose_info["pose_similarity"] if pose_info else None,
+                "reference_sample_count": pose_info["reference_sample_count"] if pose_info else 0,
                 "outcome": "grading_unavailable",
                 "target_label": target_clean,
                 "predicted_word": None,
-                "confidence": 0.0,
+                "confidence": pose_info["pose_similarity"] if pose_info else 0.0,
                 "uncertain": True,
-                "top_predictions": [],
-                "message": (
-                    f"Automated webcam grading is disabled for '{target_clean}' because the local dataset "
-                    "lacks sufficient validated training samples (>=10 static samples or sequential videos) for this sign."
-                ),
+                "top_predictions": raw_res.get("top_predictions", []),
+                "message": msg,
+                "guidance": guidance,
                 "limitations": self.manifest.get("limitations", []),
             }
 
